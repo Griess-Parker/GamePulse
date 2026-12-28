@@ -145,69 +145,7 @@ class EndSessionDialog(QDialog):
 
 
 class _CaptureBridge(QWidget):
-    captured = Signal(str)
-
-
-class HotkeyCaptureDialog(QDialog):
-    def __init__(self, parent=None, current: str = ""):
-        super().__init__(parent)
-        self.setWindowTitle("录入快捷键")
-        self.setMinimumWidth(360)
-        self.result_hotkey: Optional[str] = None
-        self._closed = False
-        lay = QVBoxLayout(self)
-        lay.addWidget(QLabel(f"当前快捷键：{current or '（无）'}"))
-        self.tip = QLabel("请直接按下希望设置的按键或组合键…\n（例如 F6、Ctrl+Shift+K；按 Esc 取消）")
-        self.tip.setWordWrap(True)
-        self.tip.setStyleSheet(f"color: {theme.ACCENT}; font-size: 15px; font-weight: 600; padding: 12px 0;")
-        lay.addWidget(self.tip)
-        row = QHBoxLayout()
-        row.addStretch(1)
-        self.cancel_btn = make_button("取消")
-        self.cancel_btn.clicked.connect(self.reject)
-        row.addWidget(self.cancel_btn)
-        lay.addLayout(row)
-        self._bridge = _CaptureBridge(self)
-        self._bridge.captured.connect(self._on_captured)
-        threading.Thread(target=self._capture_thread, daemon=True).start()
-
-    def _capture_thread(self) -> None:
-        try:
-            import keyboard
-            hk = keyboard.read_hotkey(suppress=False)
-        except Exception:  # noqa: BLE001
-            hk = ""
-        try:
-            if not self._closed:
-                self._bridge.captured.emit(hk or "")
-        except RuntimeError:
-            pass
-
-    def _on_captured(self, hk: str) -> None:
-        if self._closed:
-            return
-        hk = normalize_hotkey(hk or "")
-        if not hk:
-            self.tip.setText("未能识别按键，请再试一次或点击取消")
-            return
-        if hk in ("esc", "escape"):
-            self.reject()
-            return
-        ok, msg = is_valid_hotkey(hk)
-        if not ok:
-            self.tip.setText(f"无法使用：{msg}\n请重新按下其他按键")
-            threading.Thread(target=self._capture_thread, daemon=True).start()
-            return
-        self.result_hotkey = hk
-        self.accept()
-
-    def reject(self) -> None:
-        self._closed = True
-        super().reject()
-
-    def accept(self) -> None:
-        self._closed = True
-        super().accept()
+    captured = Signal(object)
 
 
 class EventEditDialog(QDialog):
@@ -215,6 +153,10 @@ class EventEditDialog(QDialog):
         super().__init__(parent)
         self.audio = audio
         self._event_data = dict(event) if event else {}
+        self._capture_gen = 0
+        self._capturing = False
+        self._bridge = _CaptureBridge(self)
+        self._bridge.captured.connect(self._on_capture_thread_result)
         self.setWindowTitle("编辑事件" if event else "新建事件")
         self.setMinimumWidth(480)
         lay = QVBoxLayout(self)
@@ -222,20 +164,26 @@ class EventEditDialog(QDialog):
         form.setSpacing(10)
 
         self.name_edit = QLineEdit(self._event_data.get("name", ""))
-        self.name_edit.setPlaceholderText("事件名称（完全自定义）")
+        self.name_edit.setPlaceholderText("事件名称")
+        self.name_edit.textChanged.connect(self._clear_error)
         form.addRow("事件名称", self.name_edit)
 
         hk_row = QHBoxLayout()
         self.hotkey_edit = QLineEdit(self._event_data.get("hotkey", ""))
         self.hotkey_edit.setPlaceholderText("例如 f1 或 ctrl+shift+k")
+        self.hotkey_edit.textChanged.connect(self._clear_error)
         hk_row.addWidget(self.hotkey_edit, 1)
-        cap = make_button("录入按键")
-        cap.clicked.connect(self._capture)
-        hk_row.addWidget(cap)
+        self._cap_btn = make_button("录入按键")
+        self._cap_btn.clicked.connect(self._capture)
+        hk_row.addWidget(self._cap_btn)
         clear = make_button("清除")
         clear.clicked.connect(self.hotkey_edit.clear)
         hk_row.addWidget(clear)
         form.addRow("快捷键", hk_row)
+        self.hk_hint = QLabel("")
+        self.hk_hint.setObjectName("muted")
+        self.hk_hint.setWordWrap(True)
+        form.addRow("", self.hk_hint)
 
         self.enabled_cb = QCheckBox("启用此事件")
         self.enabled_cb.setChecked(bool(self._event_data.get("enabled", 1)))
@@ -289,6 +237,12 @@ class EventEditDialog(QDialog):
         test_row.addWidget(self.test_status, 1)
         lay.addLayout(test_row)
 
+        self.error_label = QLabel("")
+        self.error_label.setStyleSheet("color: #ff9a9a; font-weight: 600;")
+        self.error_label.setWordWrap(True)
+        self.error_label.setVisible(False)
+        lay.addWidget(self.error_label)
+
         btns = QDialogButtonBox()
         ok = btns.addButton("保存", QDialogButtonBox.ButtonRole.AcceptRole)
         ok.setObjectName("primary")
@@ -329,7 +283,7 @@ class EventEditDialog(QDialog):
             if p.resolve() != dest.resolve():
                 dest.write_bytes(p.read_bytes())
         except Exception as exc:  # noqa: BLE001
-            QMessageBox.warning(self, "复制失败", str(exc))
+            self._show_error(f"音效复制失败：{exc}")
             return
         self._reload_sounds(dest.name)
 
@@ -346,9 +300,58 @@ class EventEditDialog(QDialog):
             self._apply_color()
 
     def _capture(self) -> None:
-        dlg = HotkeyCaptureDialog(self, self.hotkey_edit.text())
-        if dlg.exec() == QDialog.DialogCode.Accepted and dlg.result_hotkey:
-            self.hotkey_edit.setText(dlg.result_hotkey)
+        """在弹窗内直接录入按键（不再弹出二级对话框）。"""
+        if self._capturing:
+            # 再次点击取消录入
+            self._capture_gen += 1
+            self._capturing = False
+            self._cap_btn.setText("录入按键")
+            self.hk_hint.setText("")
+            return
+        self._capturing = True
+        self._capture_gen += 1
+        gen = self._capture_gen
+        self._cap_btn.setText("取消录入")
+        self.hk_hint.setText("请直接按下按键或组合键…（例如 F6、Ctrl+Shift+K；Esc 取消）")
+        self._clear_error()
+
+        def worker():
+            try:
+                import keyboard
+                hk = keyboard.read_hotkey(suppress=False)
+            except Exception:  # noqa: BLE001
+                hk = ""
+            try:
+                self._bridge.captured.emit((gen, hk or ""))
+            except RuntimeError:
+                pass
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_capture_thread_result(self, payload) -> None:
+        gen, hk = payload
+        if gen != self._capture_gen or not self._capturing:
+            return
+        self._capturing = False
+        self._cap_btn.setText("录入按键")
+        self.hk_hint.setText("")
+        hk = normalize_hotkey(hk or "")
+        if not hk or hk in ("esc", "escape"):
+            return
+        ok, msg = is_valid_hotkey(hk)
+        if not ok:
+            self._show_error(f"无法使用该按键：{msg}")
+            return
+        self.hotkey_edit.setText(hk)
+
+    def _show_error(self, msg: str) -> None:
+        self.error_label.setText(msg)
+        self.error_label.setVisible(bool(msg))
+
+    def _clear_error(self, *_args) -> None:
+        if self.error_label.isVisible():
+            self.error_label.setVisible(False)
+            self.error_label.setText("")
 
     def _preview(self) -> None:
         if self.audio is None:
@@ -361,14 +364,18 @@ class EventEditDialog(QDialog):
     def _on_accept(self) -> None:
         name = self.name_edit.text().strip()
         if not name:
-            QMessageBox.warning(self, "提示", "事件名称不能为空")
+            self._show_error("事件名称不能为空")
+            self.name_edit.setFocus()
             return
         hk = normalize_hotkey(self.hotkey_edit.text())
         if hk:
             ok, msg = is_valid_hotkey(hk)
             if not ok:
-                QMessageBox.warning(self, "快捷键无效", msg)
+                self._show_error(f"快捷键无效：{msg}")
+                self.hotkey_edit.setFocus()
                 return
+        self._capture_gen += 1
+        self._capturing = False
         self.accept()
 
     def values(self) -> dict:

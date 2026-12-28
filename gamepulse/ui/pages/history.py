@@ -127,7 +127,8 @@ class HistoryPage(QWidget):
                 if c != 0 and c != 1 and c != 2:
                     it.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                 if c == 10:
-                    color = {"complete": theme.GREEN, "partial": theme.ORANGE,
+                    # 正常=中性灰，异常才高亮
+                    color = {"complete": theme.MUTED, "partial": theme.ORANGE,
                              "interrupted": theme.RED}.get(s.get("integrity_status"), theme.TEXT)
                     it.setForeground(QColor(color))
                 self.table.setItem(r, c, it)

@@ -16,7 +16,7 @@ from ... import paths
 from ...core.ble_client import BleClient
 from ..widgets import Card, make_button
 
-APP_VERSION = "1.0"
+APP_VERSION = "1.1-beta"
 
 
 class SettingsPage(QWidget):
@@ -57,7 +57,7 @@ class SettingsPage(QWidget):
         sform = QFormLayout()
         sform.setSpacing(8)
         self.source_mode_combo = QComboBox()
-        self.source_mode_combo.addItem("自动（智能）：HRM 在提供心率就用它，否则用内置蓝牙", "auto")
+        self.source_mode_combo.addItem("自动（智能）：HeartRateMonitor 在提供心率就用它，否则用内置蓝牙", "auto")
         self.source_mode_combo.addItem("内置蓝牙（BLE 直连手表，不需要 HeartRateMonitor）", "ble")
         self.source_mode_combo.addItem("HeartRateMonitor（WebSocket 127.0.0.1:8001）", "ws")
         sform.addRow("数据源模式", self.source_mode_combo)
@@ -100,10 +100,7 @@ class SettingsPage(QWidget):
         hrm_row.addWidget(b_hrm)
         sform.addRow("HeartRateMonitor 路径", hrm_row)
         src_card.vbox.addLayout(sform)
-        src_hint = QLabel(
-            "说明：① 手表需在手表设置中开启“心率广播”；② 多数手表同一时刻只能被一个程序连接（如 iQOO WATCH GT2），"
-            "使用内置蓝牙时请关闭/退出 HeartRateMonitor，否则会互相抢占（自动模式会自动识别 HRM 是否正在服务）；"
-            "③ 蓝牙实测约 1 秒一次推送，格式为标准 Heart Rate Measurement (0x2A37)。")
+        src_hint = QLabel("手表需开启“心率广播”；内置蓝牙与 HeartRateMonitor 二选一（多数手表仅允许单个连接）；蓝牙约 1 秒推送一次。")
         src_hint.setObjectName("muted")
         src_hint.setWordWrap(True)
         src_card.vbox.addWidget(src_hint)
@@ -122,11 +119,7 @@ class SettingsPage(QWidget):
         admin_card.vbox.addLayout(arow)
         self.run_admin_cb = QCheckBox("启动 GamePulse 时自动请求管理员权限（UAC）")
         admin_card.vbox.addWidget(self.run_admin_cb)
-        admin_hint = QLabel(
-            "说明：Windows 会拦截普通权限程序接收来自“管理员权限窗口”的键盘输入。若游戏（如部分反作弊/启动器）以管理员身份运行，"
-            "全屏或窗口模式下全局快捷键都可能无效——此时让 GamePulse 也以管理员身份运行即可。"
-            "另外独占全屏（Exclusive Fullscreen）建议改用“无边框窗口/窗口化”，悬浮窗与热键都会更稳定。"
-            "保存设置中的“自动请求管理员权限”在下次启动生效；修改后重启软件。")
+        admin_hint = QLabel("游戏以管理员身份运行时，GamePulse 也需管理员权限才能接收全局快捷键；“自动请求管理员权限”在下次启动生效。")
         admin_hint.setObjectName("muted")
         admin_hint.setWordWrap(True)
         admin_card.vbox.addWidget(admin_hint)
@@ -179,8 +172,7 @@ class SettingsPage(QWidget):
         self.overlay_extra_cb = QCheckBox("第二行显示阶段/计时/游戏名")
         fmt_row.addWidget(self.overlay_extra_cb)
         oform.addRow("显示格式", fmt_row)
-        fmt_hint = QLabel("字号为像素（px），修改任意样式选项后会立即实时预览并自动保存。"
-                          "可用占位符：{bpm} 心率、{phase} 阶段、{time} 计时、{game} 游戏名；未锁定时可鼠标左键拖动位置、右键菜单可锁定/隐藏/重置位置。")
+        fmt_hint = QLabel("修改后实时预览并自动保存；占位符：{bpm} {phase} {time} {game}；未锁定时可拖动位置。")
         fmt_hint.setObjectName("muted")
         fmt_hint.setWordWrap(True)
         oform.addRow("", fmt_hint)
@@ -192,9 +184,6 @@ class SettingsPage(QWidget):
         self.overlay_extra_cb.toggled.connect(self._overlay_schedule_live)
         ov_card.vbox.addLayout(oform)
         ov_btns = QHBoxLayout()
-        b_ov_apply = make_button("应用悬浮窗设置", "primary")
-        b_ov_apply.clicked.connect(self._overlay_apply_all)
-        ov_btns.addWidget(b_ov_apply)
         b_ov_reset = make_button("重置悬浮窗位置")
         b_ov_reset.clicked.connect(self._overlay_reset_pos)
         ov_btns.addWidget(b_ov_reset)
@@ -451,15 +440,6 @@ class SettingsPage(QWidget):
         self.app.cfg.update(**fields)
         self.app.apply_overlay_settings()
         self.overlay_status.setText("已实时应用" if fields["overlay_enabled"] else "已保存（未启用悬浮窗）")
-
-    def _overlay_apply_all(self) -> None:
-        self._overlay_timer.stop()
-        fields = self._collect_overlay_fields(warn=True)
-        if not fields:
-            return
-        self.app.cfg.update(**fields)
-        self.app.apply_overlay_settings()
-        self.overlay_status.setText("已应用：悬浮窗已显示" if fields["overlay_enabled"] else "已保存（未启用悬浮窗）")
 
     def _overlay_reset_pos(self) -> None:
         self.app.cfg.update(overlay_x=-1, overlay_y=-1)

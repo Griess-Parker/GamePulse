@@ -60,11 +60,16 @@ class _AddEventDialog(QDialog):
         self.type_combo.currentIndexChanged.connect(self._on_type)
         form.addRow("事件类型", self.type_combo)
         self.name_edit = QLineEdit()
+        self.name_edit.textChanged.connect(self._clear_error)
         form.addRow("事件名称", self.name_edit)
         self.notes_edit = QLineEdit()
         self.notes_edit.setPlaceholderText("备注（可选）")
         form.addRow("备注", self.notes_edit)
         lay.addLayout(form)
+        self.error_label = QLabel("")
+        self.error_label.setStyleSheet("color: #ff9a9a; font-weight: 600;")
+        self.error_label.setVisible(False)
+        lay.addWidget(self.error_label)
         btns = QDialogButtonBox()
         ok = btns.addButton("添加", QDialogButtonBox.ButtonRole.AcceptRole)
         ok.setObjectName("primary")
@@ -79,6 +84,9 @@ class _AddEventDialog(QDialog):
         if et is not None:
             self.name_edit.setText(et["name"])
 
+    def _clear_error(self, *_args) -> None:
+        self.error_label.setVisible(False)
+
     def _current_type(self):
         eid = self.type_combo.currentData()
         for et in self._ets:
@@ -88,7 +96,9 @@ class _AddEventDialog(QDialog):
 
     def _accept(self) -> None:
         if not self.name_edit.text().strip():
-            QMessageBox.warning(self, "提示", "事件名称不能为空")
+            self.error_label.setText("事件名称不能为空")
+            self.error_label.setVisible(True)
+            self.name_edit.setFocus()
             return
         self.accept()
 
@@ -119,6 +129,10 @@ class _EditEventDialog(QDialog):
         self.notes_edit.setPlaceholderText("备注（可选）")
         form.addRow("备注", self.notes_edit)
         lay.addLayout(form)
+        self.error_label = QLabel("")
+        self.error_label.setStyleSheet("color: #ff9a9a; font-weight: 600;")
+        self.error_label.setVisible(False)
+        lay.addWidget(self.error_label)
         btns = QDialogButtonBox()
         ok = btns.addButton("保存", QDialogButtonBox.ButtonRole.AcceptRole)
         ok.setObjectName("primary")
@@ -129,11 +143,16 @@ class _EditEventDialog(QDialog):
 
     def _accept(self) -> None:
         if not self.name_edit.text().strip():
-            QMessageBox.warning(self, "提示", "事件名称不能为空")
+            self.error_label.setText("事件名称不能为空")
+            self.error_label.setVisible(True)
+            self.name_edit.setFocus()
             return
         if _parse_time_text(self.time_edit.text()) is None:
-            QMessageBox.warning(self, "时间格式错误", "请输入 分:秒 格式，例如 03:25")
+            self.error_label.setText("时间格式错误：请输入 分:秒，例如 03:25")
+            self.error_label.setVisible(True)
+            self.time_edit.setFocus()
             return
+        self.error_label.setVisible(False)
         self.accept()
 
     def values(self) -> dict:
@@ -226,17 +245,15 @@ class ReviewPage(QWidget):
         grid.setSpacing(8)
         self.stat_cards: dict[str, StatCard] = {}
         cards = [
-            ("avg", "平均心率", theme.ACCENT), ("max", "最高心率", theme.RED),
-            ("min", "最低心率", theme.GREEN), ("range", "心率变化范围", theme.TEXT),
-            ("points", "有效采样点", theme.TEXT), ("missing", "数据缺失比例", theme.ORANGE),
-            ("events", "事件数量", theme.YELLOW), ("integrity", "数据完整性", theme.TEXT),
-            ("base_avg", "基线平均心率", theme.PURPLE), ("end_bpm", "结束时心率", theme.ORANGE),
-            ("rec_avg", "恢复期平均", theme.ACCENT), ("rec_end", "恢复期末心率", theme.GREEN),
+            ("avg", "平均心率"), ("max", "最高心率"), ("min", "最低心率"),
+            ("points", "有效采样点"), ("missing", "数据缺失比例"), ("events", "事件数量"),
+            ("base_avg", "基线平均心率"), ("end_bpm", "结束时心率"),
+            ("rec_avg", "恢复期平均"), ("rec_end", "恢复期末心率"),
         ]
-        for i, (key, label, color) in enumerate(cards):
-            c = StatCard(label, "--", color)
+        for i, (key, label) in enumerate(cards):
+            c = StatCard(label, "--")
             self.stat_cards[key] = c
-            grid.addWidget(c, i // 6, i % 6)
+            grid.addWidget(c, i // 5, i % 5)
         lay.addLayout(grid)
 
         # 图表
@@ -391,9 +408,9 @@ class ReviewPage(QWidget):
         self.info_meta.setToolTip(
             f"会话 ID：{sid}　状态：{theme.SESSION_STATUS_LABEL.get(s.get('status'), s.get('status'))}")
         integ = s.get("integrity_status") or "complete"
-        tone = {"complete": "success", "partial": "warning", "interrupted": "danger"}.get(integ, "neutral")
-        bg, fg = {"success": ("#1d5a3a", "#7cf0b0"), "warning": ("#6b4a12", "#ffd27a"),
-                  "danger": ("#6e2323", "#ff9a9a")}.get(tone, ("#2a3646", "#c9d4e3"))
+        # 醒目标签只留给异常状态：完整=中性灰，部分缺失=橙，异常中断=红
+        bg, fg = {"complete": ("#232f3e", "#c9d4e3"), "partial": ("#6b4a12", "#ffd27a"),
+                  "interrupted": ("#6e2323", "#ff9a9a")}.get(integ, ("#232f3e", "#c9d4e3"))
         self.integrity_label.setText("完整性：" + theme.INTEGRITY_LABEL.get(integ, integ))
         self.integrity_label.setStyleSheet(f"background:{bg}; color:{fg}; border-radius:10px; padding:3px 12px;")
         self.notes_label.setText("备注：" + (s.get("notes") or "（无）"))
@@ -402,13 +419,11 @@ class ReviewPage(QWidget):
         self.stat_cards["avg"].set_value(fmt_num(avg))
         self.stat_cards["max"].set_value(fmt_num(mx, 0))
         self.stat_cards["min"].set_value(fmt_num(mn, 0))
-        self.stat_cards["range"].set_value(f"{mx - mn}" if mx is not None and mn is not None else "--")
         self.stat_cards["points"].set_value(str(s.get("valid_points") or 0))
-        self.stat_cards["missing"].set_value(f"{float(s.get('missing_ratio') or 0) * 100:.1f}%")
+        missing_ratio = float(s.get("missing_ratio") or 0)
+        self.stat_cards["missing"].set_value(f"{missing_ratio * 100:.1f}%",
+                                              theme.ORANGE if missing_ratio > 0.10 else None)
         self.stat_cards["events"].set_value(str(len(self._events)))
-        self.stat_cards["integrity"].set_value(theme.INTEGRITY_LABEL.get(integ, integ),
-                                               {"complete": theme.GREEN, "partial": theme.ORANGE,
-                                                "interrupted": theme.RED}.get(integ))
         self.stat_cards["base_avg"].set_value(fmt_num(s.get("baseline_avg")))
         self.stat_cards["end_bpm"].set_value(fmt_num(s.get("end_bpm"), 0))
         self.stat_cards["rec_avg"].set_value(fmt_num(s.get("recovery_avg")))

@@ -92,9 +92,7 @@ class EventsPage(QWidget):
             btns.addWidget(b)
         btns.addStretch(1)
         lay.addLayout(btns)
-        hint = QLabel("提示：以上改动（新建、编辑、删除、排序、启用开关）先暂存在页面中，点击右上角“保存修改”后才会写入并更新全局快捷键；"
-                      "切换游戏配置时如果有未保存修改会先询问。事件修改只影响之后的会话，已保存会话中的事件名称、颜色、时间为触发时的快照，不会被改动。"
-                      "快捷键在游戏全屏时同样生效（若游戏以管理员身份运行，GamePulse 也需以管理员身份运行）。")
+        hint = QLabel("改动先暂存，点击右上角“保存修改”后生效并更新全局快捷键；历史会话保留触发时的快照。")
         hint.setObjectName("muted")
         hint.setWordWrap(True)
         lay.addWidget(hint)

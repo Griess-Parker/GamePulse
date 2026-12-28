@@ -61,6 +61,27 @@ def _maybe_elevate() -> None:
         pass
 
 
+_SINGLE_INSTANCE_MUTEX = None
+
+
+def _acquire_single_instance() -> bool:
+    """单实例保护：重复启动时提示并退出，避免两个实例争抢蓝牙 / 热键 / 音频设备。"""
+    global _SINGLE_INSTANCE_MUTEX
+    if sys.platform != "win32":
+        return True
+    try:
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        _SINGLE_INSTANCE_MUTEX = k32.CreateMutexW(None, False, "Local\\GamePulse_SingleInstance")
+        if k32.GetLastError() == 183:      # ERROR_ALREADY_EXISTS
+            ctypes.windll.user32.MessageBoxW(
+                None, "GamePulse 已在运行中，请切换到已打开的窗口。", "GamePulse", 0x40)
+            return False
+    except Exception:  # noqa: BLE001
+        pass
+    return True
+
+
 def _excepthook(exc_type, exc, tb):
     text = "".join(traceback.format_exception(exc_type, exc, tb))
     logging.getLogger("gamepulse").error("uncaught exception:\n%s", text)
@@ -73,6 +94,8 @@ def _excepthook(exc_type, exc, tb):
 def main() -> int:
     sys.excepthook = _excepthook
     _maybe_elevate()
+    if not _acquire_single_instance():
+        return 0
     _set_windows_app_id()
     app = QApplication(sys.argv)
     app.setApplicationName("GamePulse")

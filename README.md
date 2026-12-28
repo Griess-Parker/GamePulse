@@ -1,6 +1,6 @@
 # GamePulse · 游戏心率记录与复盘系统
 
-> 当前版本：**v1.0**（2026-12-28 首个正式发布版，详见 [CHANGELOG.md](CHANGELOG.md)）
+> 当前版本：**v1.1-beta**（测试版，正式稳定版为 [v1.0](https://github.com/Griess-Parker/GamePulse/releases/tag/v1.0)，详见 [CHANGELOG.md](CHANGELOG.md)）
 
 GamePulse 是一款 Windows 桌面应用（Python + PySide6），在游戏过程中记录智能手表的实时心率，
 并在游戏结束后提供完整的心率曲线复盘、事件时间轴、多场数据对比与导出。
@@ -20,8 +20,9 @@ python -m venv .venv
 
 启动方式：
 
-- 双击项目目录中的 `run_gamepulse.bat`（无控制台窗口，推荐）；调试时使用 `run_console.bat` 查看日志输出；
-- 或命令行运行：`.venv\Scripts\python.exe main.py`。
+- **双击项目根目录的 `GamePulse.exe`**（带应用图标、无控制台窗口，推荐；开始菜单快捷方式同样指向它）；
+- 调试时命令行运行：`.venv\Scripts\python.exe main.py` 可查看日志输出；或运行 `GamePulse.exe --console`。
+- 重复启动会提示“已在运行中”，不会打开第二个实例。
 
 ### 使用步骤
 
@@ -62,7 +63,8 @@ python -m venv .venv
 ## 数据与架构
 
 ```
-main.py                      入口（自动 UAC 提权、图标、AppUserModelID）
+GamePulse.exe                启动器（带图标，调用 .venv\Scripts\pythonw.exe 运行 main.py；源码 tools/launcher/）
+main.py                      入口（单实例、自动 UAC 提权、图标、AppUserModelID）
 gamepulse/
   app.py                     AppController：装配模块、数据源/快捷键/悬浮窗/页面导航/关闭清理
   paths.py                   路径约定（全部落在项目 data/ 下）
@@ -85,7 +87,7 @@ data/                        运行后生成（已 gitignore）：gamepulse.db�
 docs/PROTOCOL.md             WebSocket 协议实测记录
 docs/BLE_PROTOCOL.md         内置蓝牙直连协议实测（GATT 服务 / 0x2A37 格式 / 单连接限制）
 docs/TEST_REPORT.md          测试与验收记录
-tools/                       协议探针（probe_ws.ps1 / ble_probe.py）与 UI 冒烟脚本（smoke_ui.py）
+tools/                       协议探针（probe_ws.ps1 / ble_probe.py）、UI 冒烟脚本（smoke_ui.py）、启动器源码与构建脚本（launcher/、build_launcher.ps1）
 tests/                       单元 / 集成测试
 ```
 
@@ -134,8 +136,9 @@ $env:QT_QPA_PLATFORM="windows"; .venv\Scripts\python.exe tools\smoke_ui.py   # �
 - 未使用 Pandas：统计仅需均值/极值/中位数，纯 Python 实现避免额外依赖。
 - 音频播放选用 `sounddevice` 回调混音（而非 QMediaPlayer/QSoundEffect）：回调中只混音、不阻塞、每事件独立音量、可叠加，
   并能获得实际开始播放时刻；默认优先 WASAPI 输出（典型设备延迟约 20~40ms，MME 约 100ms）。
-- 未打包为 exe：直接 `run_gamepulse.bat` 启动即可；如需单文件分发，可后续使用 PyInstaller 打包
-  （注意把 `data/` 与 `sounds/` 放在可写目录）。
+- 启动器 `GamePulse.exe` 由 C# 编译（内嵌应用图标，约 120KB），只负责以项目目录为工作目录启动
+  `.venv\Scripts\pythonw.exe main.py`，不打包 Python 依赖：更新源码即时生效；首次使用按上文安装 `.venv` 即可。
+  源码见 `tools/launcher/GamePulseLauncher.cs`，可用 `tools/build_launcher.ps1` 重新编译（使用 Windows 自带的 .NET Framework 编译器）。
 
 ## 版本管理与回退
 

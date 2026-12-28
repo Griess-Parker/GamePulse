@@ -88,10 +88,6 @@ class MainWindow(QMainWindow):
             self._nav_buttons[key] = b
             sv.addWidget(b)
         sv.addStretch(1)
-        self.side_status = QLabel("未连接")
-        self.side_status.setObjectName("muted")
-        self.side_status.setWordWrap(True)
-        sv.addWidget(self.side_status)
         root.addWidget(sidebar)
 
         # ---- 页面 ----
@@ -152,10 +148,10 @@ class MainWindow(QMainWindow):
         left = f"  {ws_txt} · {watch} · 心率 {bpm} BPM · {phase}"
         if st.phase != "idle":
             left += f" · {st.game_name} · {fmt_duration(st.elapsed_ms)}"
+        else:
+            prof = self.app.db.get_profile(self.app.active_profile_id())
+            left += f" · 配置 {prof['game_name'] if prof else '--'}"
         self.status_left.setText(left)
-        prof = self.app.db.get_profile(self.app.active_profile_id())
-        self.side_status.setText(
-            f"当前配置：{prof['game_name'] if prof else '--'}\n心率 {bpm} BPM · {ws_txt}")
         self._update_recovery_reminder()
 
     def _update_recovery_reminder(self) -> None:

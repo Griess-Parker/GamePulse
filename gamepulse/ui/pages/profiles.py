@@ -27,8 +27,7 @@ class ProfilesPage(QWidget):
         title = QLabel("游戏配置管理")
         title.setObjectName("pageTitle")
         lay.addWidget(title)
-        hint = QLabel("每款游戏/玩法可保存独立配置（事件、快捷键、音效等）。历史会话保存的是触发时的配置快照，"
-                      "修改模板不会影响已保存的历史记录。")
+        hint = QLabel("为每款游戏保存独立的事件 / 快捷键 / 音效模板；修改模板不影响已保存的历史会话。")
         hint.setObjectName("muted")
         hint.setWordWrap(True)
         lay.addWidget(hint)

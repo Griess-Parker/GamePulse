@@ -74,8 +74,8 @@ class StatCard(QFrame):
 
     def set_value(self, text: str, color: Optional[str] = None) -> None:
         self.value_label.setText(text)
-        if color:
-            self.value_label.setStyleSheet(f"color: {color};")
+        # 默认中性色；仅在传入 color（异常/告警）时高亮
+        self.value_label.setStyleSheet(f"color: {color};" if color else "")
 
 
 class Pill(QLabel):
@@ -127,6 +127,11 @@ def hbox(*widgets, spacing: int = 8, stretch=None) -> QWidget:
 
 # ---------------------------------------------------------------- 时间轴
 class TimeAxis(pg.AxisItem):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # 禁止自动 SI 前缀（否则几千秒会被换算成 k 并造成刻度文字重复/错乱）
+        self.enableAutoSIPrefix(False)
+
     def tickStrings(self, values, scale, spacing):
         out = []
         for v in values:

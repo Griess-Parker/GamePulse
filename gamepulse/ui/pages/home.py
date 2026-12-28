@@ -46,7 +46,7 @@ class HomePage(QWidget):
         title.setObjectName("pageTitle")
         title_row.addWidget(title)
         title_row.addStretch(1)
-        self.btn_overlay = make_button("心率悬浮窗")
+        self.btn_overlay = make_button("显示悬浮窗")
         self.btn_overlay.setCheckable(True)
         self.btn_overlay.setToolTip("显示/隐藏置顶心率悬浮窗（可拖动；锁定后点击穿透；在“软件设置”中调整样式）")
         self.btn_overlay.toggled.connect(self._toggle_overlay)
@@ -171,7 +171,7 @@ class HomePage(QWidget):
         self.events_grid.setContentsMargins(0, 0, 0, 0)
         self.events_grid.setSpacing(8)
         ev_card.vbox.addWidget(self.events_container)
-        self.events_hint = QLabel("游戏记录阶段点击按钮或按下全局快捷键即可标记事件。")
+        self.events_hint = QLabel("游戏中点击按钮或按快捷键标记事件")
         self.events_hint.setObjectName("muted")
         self.events_hint.setWordWrap(True)
         ev_card.vbox.addWidget(self.events_hint)
@@ -203,8 +203,11 @@ class HomePage(QWidget):
             self.btn_overlay.blockSignals(True)
             self.btn_overlay.setChecked(want)
             self.btn_overlay.blockSignals(False)
-        locked = bool(self.app.cfg.data.overlay_locked)
-        self.btn_overlay.setText("心率悬浮窗（已锁定）" if (want and locked) else "心率悬浮窗")
+        self.btn_overlay.setText("隐藏悬浮窗" if want else "显示悬浮窗")
+        if want and bool(self.app.cfg.data.overlay_locked):
+            self.btn_overlay.setToolTip("悬浮窗已锁定（点击穿透），解锁请在软件设置中取消“锁定”")
+        else:
+            self.btn_overlay.setToolTip("显示/隐藏置顶心率悬浮窗（可拖动；锁定后点击穿透；在“软件设置”中调整样式）")
 
     # ---------------- 数据源 ----------------
     def _load_source_mode(self) -> None:
