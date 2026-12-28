@@ -1,6 +1,6 @@
 # GamePulse · 游戏心率记录与复盘系统
 
-> 当前版本：**v1.1-beta**（测试版，正式稳定版为 [v1.0](https://github.com/Griess-Parker/GamePulse/releases/tag/v1.0)，详见 [CHANGELOG.md](CHANGELOG.md)）
+> 当前版本：**v1.1-beta**（测试版；上一测试版为 [v1.0-beta](https://github.com/Griess-Parker/GamePulse/releases/tag/v1.0-beta)，详见 [CHANGELOG.md](CHANGELOG.md)）
 
 GamePulse 是一款 Windows 桌面应用（Python + PySide6），在游戏过程中记录智能手表的实时心率，
 并在游戏结束后提供完整的心率曲线复盘、事件时间轴、多场数据对比与导出。
@@ -142,6 +142,6 @@ $env:QT_QPA_PLATFORM="windows"; .venv\Scripts\python.exe tools\smoke_ui.py   # �
 
 ## 版本管理与回退
 
-- 正式版本以 **Git 标签 + GitHub Release** 标记：`v1.0`、`v1.1`……每个版本一个标签 / Release，**旧版本永久保留用于回退**；
-- 回退到某个旧版本：`git checkout v1.0` 或直接在 GitHub Releases 页面下载对应版本的源码压缩包；
-- 新版本仅在明确发布时打新标签并推送，不覆盖或删除旧标签。
+- 测试版本以 **`-beta` 后缀的 Git 标签** 标记（如 `v1.0-beta`、`v1.1-beta`），稳定版本再去掉后缀发布；
+- 回退到某个旧版本：`git checkout v1.0-beta` 或直接在 GitHub Releases 页面下载对应版本的源码压缩包（当前仅有 `v1.0-beta` 一个预发布）；
+- 新版本仅在明确告知时打新标签并推送，**旧标签与旧版本永久保留**，不覆盖、不删除。
