@@ -1,0 +1,144 @@
+# GamePulse · 游戏心率记录与复盘系统
+
+> 当前版本：**v1.0**（2026-12-28 首个正式发布版，详见 [CHANGELOG.md](CHANGELOG.md)）
+
+GamePulse 是一款 Windows 桌面应用（Python + PySide6），在游戏过程中记录智能手表的实时心率，
+并在游戏结束后提供完整的心率曲线复盘、事件时间轴、多场数据对比与导出。
+
+- **内置蓝牙（BLE）直连**：通过 `bleak` 直接连接支持标准 BLE 心率广播的手表（Heart Rate Service `0x180D` / Measurement `0x2A37`，约 1Hz）。
+- **HeartRateMonitor WebSocket**：也支持读取原版 HeartRateMonitor 的本地 WebSocket（`ws://127.0.0.1:8001`），两种方式可自由切换。
+- **本地优先**：全部数据仅保存在本机 `data/` 目录，不联网、不上传。
+
+## 快速开始
+
+环境：Windows 10/11、Python 3.12；电脑具备蓝牙（使用内置蓝牙直连时）。
+
+```powershell
+python -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+启动方式：
+
+- 双击项目目录中的 `run_gamepulse.bat`（无控制台窗口，推荐）；调试时使用 `run_console.bat` 查看日志输出；
+- 或命令行运行：`.venv\Scripts\python.exe main.py`。
+
+### 使用步骤
+
+1. **开启手表心率广播**：在手表设置中开启「心率广播 / 心率共享」。手表会以标准 BLE 心率服务广播（约 1 秒一次）。部分手表长时间未连接会自动关闭心率广播，在手表上重新开启即可，GamePulse 会自动重连，无需重启软件。
+2. **选择数据源**（首页下拉框或「软件设置 → 心率数据源」）：
+   - **自动（智能，默认）**：若本机 HeartRateMonitor WebSocket 正在提供已连接手表的心率则使用 WS；否则使用内置蓝牙直连；蓝牙不可用且 WS 在服务时自动回退。
+   - **内置蓝牙（BLE）**：GamePulse 直接连接手表，不需要启动 HeartRateMonitor。**同一块手表通常只允许一个程序连接**，使用内置蓝牙时请关闭 HeartRateMonitor（开发测试用的 iQOO WATCH GT2 即为此限制）。
+   - **HeartRateMonitor（WS）**：沿用原方式；可勾选“WS 模式下由 GamePulse 自动启动 / 关闭 HeartRateMonitor.exe”。HeartRateMonitor 的 `config.json` 需保持：
+     ```json
+     "websocket_server": { "enabled": true, "port": "8001" }
+     ```
+   - 内置蓝牙首次使用请在「软件设置 → 心率数据源 → 扫描蓝牙设备」中扫描并选中手表（❤ 标记表示广播了心率服务），保存后生效。
+3. 首页确认数据源显示“已连接”、手表显示“手表已连接”后点击 **开始记录**：
+   - 选择游戏配置、填写游戏模式；
+   - 可选赛前基线（默认 180 秒，填 0 跳过）→ 基线结束自动进入游戏记录；
+   - 游戏中使用 `F1～F5`（全局快捷键）或点击首页事件按钮标记事件；
+   - 可随时 **暂停 / 恢复**（暂停时长不计入有效游戏时长）；
+   - 点击 **结束记录** 后选择“进入赛后恢复期监测”（默认 180 秒）或直接完成复盘。
+4. 结束后的会话出现在 **历史记录 / 单场复盘 / 多场对比** 中，可随时查看与导出。
+
+> **全屏游戏快捷键**：如果游戏以管理员身份运行，Windows 会拦截普通权限程序的全局键盘输入。GamePulse 启动时默认自动请求管理员权限（UAC，可在「软件设置 → 全局快捷键权限」关闭或点“以管理员身份重启”）。独占全屏（Exclusive Fullscreen）模式建议改为无边框窗口运行，以配合心率悬浮窗。截图演示与完整使用说明以软件内为准。
+
+## 页面与功能
+
+| 页面 | 功能 |
+|---|---|
+| 首页 · 数据采集 | 数据源模式切换与连接状态/地址修改/连接断开/自动重连；实时心率大字；当前会话计时与阶段进度；开始/暂停/恢复/结束/跳过基线/完成恢复；当前配置事件按钮；近 2 分钟实时曲线；最近事件；心率悬浮窗快捷开关 |
+| 当前会话 | 阶段时间线（基线/游戏/暂停/恢复的起止与进度）、本场事件表、会话备注保存、快捷控制 |
+| 历史记录 | 搜索/按游戏筛选；平均/最高/最低/有效点/事件数/缺失率/完整性/状态；打开复盘；导出 CSV/JSON/摘要；删除；一键备份数据库 |
+| 单场复盘 | 统计卡片；完整心率曲线（基线置于 0 时刻左侧、恢复期接在游戏结束后）；缩放/拖动/悬停数值；阶段视角切换；事件竖线标记点击查看；**在曲线上点击添加事件**；**拖动事件标记改时间**；编辑/删除/备注；导出 PNG/CSV/JSON；录像同步字段预留 |
+| 多场对比 | 勾选多场；心率曲线叠加（原始时间 / 归一化 0–100% 进度）；各场平均/最高柱状图；游戏前后（基线/游戏/恢复）差异柱状图；恢复曲线对比；按日期趋势 |
+| 游戏配置 | 配置 CRUD、复制（含事件模板）、设为默认、导入/导出 JSON；配置名 + 默认游戏模式 + 说明 |
+| 事件管理 | 事件 CRUD：名称、全局快捷键（录入/清除）、启用开关、音效开关/文件、独立音量、颜色、上下排序、试听；快捷键合法性与冲突检测；改动暂存后显式保存；修改不影响历史会话（历史保存快照） |
+| 音效管理 | 音频输出设备枚举/切换（默认优先 WASAPI 低延迟）；内置 5 个默认音效试听/恢复默认；**音效录制测试**（倒计时后播放，配合 OBS 回放确认音轨能录到提示音） |
+| 心率悬浮窗 | 首页右上角“心率悬浮窗”一键开关；置顶、半透明、无边框，可拖动（未锁定）/右键菜单（锁定点击穿透、隐藏、重置位置）；软件设置里可调字号（px）、颜色、不透明度、显示格式（{bpm} {phase} {time} {game}）与第二行状态，实时预览并保存 |
+| 软件设置 | **心率数据源**（自动 / 内置蓝牙 / HeartRateMonitor WS、蓝牙设备扫描绑定、回退开关、托管 HRM 进程）；**全局快捷键权限**（管理员状态显示、以管理员身份重启、启动时自动请求管理员权限）；**心率悬浮窗设置**；WebSocket 地址、自动连接、重连退避；默认基线/恢复时长；中断阈值与名义采样间隔；音效缓冲；数据目录/导出目录/日志目录打开、数据库备份；连接日志 |
+
+## 数据与架构
+
+```
+main.py                      入口（自动 UAC 提权、图标、AppUserModelID）
+gamepulse/
+  app.py                     AppController：装配模块、数据源/快捷键/悬浮窗/页面导航/关闭清理
+  paths.py                   路径约定（全部落在项目 data/ 下）
+  core/
+    protocol.py              WS JSON 与 BLE 0x2A37 心率解析与有效性判定
+    ws_client.py             独立线程 asyncio WebSocket 客户端，指数退避自动重连
+    ble_client.py            独立线程 bleak BLE 直连客户端（扫描/连接 0x180D/订阅 0x2A37/保活看门狗/重连）
+    source_manager.py        数据源管理：自动 / 蓝牙 / WS / 回退 WS / 监督切换 / 托管 HRM 进程
+    engine.py                RecordEngine 单后台线程：采样/事件/阶段状态机、时间轴、落库批量提交
+    database.py              SQLite（WAL）schema 与读写封装
+    stats.py                 会话统计/缺失率/完整性
+    hotkeys.py               keyboard 全局快捷键注册、冲突检测、按键录入
+    audio.py                 sounddevice 低延迟回调混音引擎 + 默认音效合成
+    exporter.py              CSV / JSON / 摘要导出
+    video_sync.py            录像同步预留接口（数据模型、时间映射）
+    config.py                data/config.json 设置
+  ui/                        PySide6 深色主题、图表组件、悬浮窗、9 个页面与对话框
+assets/                      应用图标
+data/                        运行后生成（已 gitignore）：gamepulse.db、config.json、logs/、sounds/、backups/、exports/
+docs/PROTOCOL.md             WebSocket 协议实测记录
+docs/BLE_PROTOCOL.md         内置蓝牙直连协议实测（GATT 服务 / 0x2A37 格式 / 单连接限制）
+docs/TEST_REPORT.md          测试与验收记录
+tools/                       协议探针（probe_ws.ps1 / ble_probe.py）与 UI 冒烟脚本（smoke_ui.py）
+tests/                       单元 / 集成测试
+```
+
+线程模型：数据源线程 → 队列 → RecordEngine 记录线程（同时负责 SQLite 写入与 0.5 秒批量事务提交）；
+快捷键钩子线程只捕获时间戳 + 非阻塞入队 + 音效入队；音频回调线程在首次混入时回填 `sound_play_timestamp`；
+界面线程只读引擎快照、`heart_rate_samples` 表只增不改。单调时钟 `time.monotonic()` 计算会话内相对时间。
+
+## 数据完整性要点
+
+- 原始采样不修改、不平滑、不插值；无效/无信号消息照实以 `validity=no_signal/invalid/parse_error` 落库并保留 `raw_payload`。
+- 数据中断（相邻有效点间隔 > 阈值）写入 `data_gaps`，复盘图中灰色断口、曲线断开显示，缺失比例按名义间隔估算。
+- 暂停期间数据以 `phase=paused` 单独保存，不计入有效游戏时长与统计。
+- 崩溃/断电后重启会提示“发现未完成的会话”，可恢复为暂停状态继续记录，或保存为“异常中断”。
+- 关闭窗口时若有进行中会话会提醒：结束并保存后退出 / 保留会话直接退出（下次恢复）/ 取消。
+- 会话保存触发时的 `profile_snapshot`（配置与事件列表），之后修改模板不影响历史复盘事件。
+- 事件音效失败不影响事件记录（`sound_played` 如实记录）；`sound_play_timestamp` / `sound_play_mono` 为音频回调实际开始播放时刻。
+- 蓝牙链路：每 4 秒读取可读特征保活；心率通知静默超过 12 秒判定中断并主动重连；连接超时默认 8 秒、重连退避 1→2→4 秒；手表重新广播后自动连回。
+
+## 录像同步（预留）
+
+- `sessions` 表已有 `video_path / video_start_utc / video_offset_ms` 字段，单场复盘页可填写保存。
+- `events` 表保存事件系统时间、会话相对时间、音效实际播放时间、唯一 ID 作为 OBS 音轨对齐锚点。
+- `gamepulse/core/video_sync.py` 定义了 `VideoSyncLink / EventSyncMarker / VideoSyncProvider` 及
+  `map_epoch_to_video_ms()`；后续实现 Provider（音轨提示音识别、视频播放联动、游标同步）即可接入，不影响采集层。
+- JSON 导出包含 `video_sync.event_sync_markers`，便于离线分析。
+
+## 音效与 OBS 同步验证
+
+1. OBS 添加“应用程序音频采集 / 桌面音频”，选择与 GamePulse 相同的输出设备；
+2. 打开 GamePulse → 音效管理 → 音效录制测试，先在 OBS 开始录制，点击“开始录制测试”；
+3. 倒计时结束播放提示音后停止录制并回放，确认 OBS 音轨能录到该提示音（软件显示“已播放”不等于 OBS 捕获成功，必须回放验证）；
+4. 若录不到：检查 OBS 音频监视、Windows 声音输出设备是否一致；可在“音效管理”切换输出设备后重试。
+
+## 测试
+
+```powershell
+.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py"
+$env:QT_QPA_PLATFORM="windows"; .venv\Scripts\python.exe tools\smoke_ui.py   # 生成截图到 tools/shots/
+```
+
+详细结果见 `docs/TEST_REPORT.md`，协议记录见 `docs/PROTOCOL.md`、`docs/BLE_PROTOCOL.md`。
+
+## 技术选型说明
+
+- 技术栈：Python 3.12 + PySide6 + PyQtGraph + SQLite + websockets + bleak + keyboard + sounddevice + NumPy。
+- 未使用 Pandas：统计仅需均值/极值/中位数，纯 Python 实现避免额外依赖。
+- 音频播放选用 `sounddevice` 回调混音（而非 QMediaPlayer/QSoundEffect）：回调中只混音、不阻塞、每事件独立音量、可叠加，
+  并能获得实际开始播放时刻；默认优先 WASAPI 输出（典型设备延迟约 20~40ms，MME 约 100ms）。
+- 未打包为 exe：直接 `run_gamepulse.bat` 启动即可；如需单文件分发，可后续使用 PyInstaller 打包
+  （注意把 `data/` 与 `sounds/` 放在可写目录）。
+
+## 版本管理与回退
+
+- 正式版本以 **Git 标签 + GitHub Release** 标记：`v1.0`、`v1.1`……每个版本一个标签 / Release，**旧版本永久保留用于回退**；
+- 回退到某个旧版本：`git checkout v1.0` 或直接在 GitHub Releases 页面下载对应版本的源码压缩包；
+- 新版本仅在明确发布时打新标签并推送，不覆盖或删除旧标签。
