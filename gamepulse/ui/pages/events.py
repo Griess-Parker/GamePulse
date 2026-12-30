@@ -61,8 +61,9 @@ class EventsPage(QWidget):
         self.conflict_label.setWordWrap(True)
         lay.addWidget(self.conflict_label)
 
-        self.table = QTableWidget(0, 7)
-        self.table.setHorizontalHeaderLabels(["启用", "事件名称", "快捷键", "音效", "音量", "颜色", "顺序"])
+        self.table = QTableWidget(0, 8)
+        self.table.setHorizontalHeaderLabels(
+            ["启用", "事件名称", "快捷键", "绑定功能", "音效", "音量", "颜色", "顺序"])
         self.table.verticalHeader().setVisible(False)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -71,7 +72,9 @@ class EventsPage(QWidget):
         hh = self.table.horizontalHeader()
         hh.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         hh.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        hh.setSectionResizeMode(6, QHeaderView.ResizeMode.ResizeToContents)
+        hh.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
+        hh.setSectionResizeMode(7, QHeaderView.ResizeMode.ResizeToContents)
+        self.table.setColumnWidth(3, 128)
         self.table.itemChanged.connect(self._on_item_changed)
         self.table.doubleClicked.connect(lambda _: self._edit())
         lay.addWidget(self.table, 1)
@@ -93,7 +96,8 @@ class EventsPage(QWidget):
             btns.addWidget(b)
         btns.addStretch(1)
         lay.addLayout(btns)
-        hint = QLabel("改动先暂存，点击右上角“保存修改”后生效并更新全局快捷键；历史会话保留触发时的快照。")
+        hint = QLabel("改动先暂存，点击右上角“保存修改”后生效并更新全局快捷键；"
+                      "「绑定功能」可把该行快捷键绑定为开始/结束对局（仍会记录事件，同一功能只能绑定一行）。")
         hint.setObjectName("muted")
         hint.setWordWrap(True)
         lay.addWidget(hint)
@@ -199,23 +203,65 @@ class EventsPage(QWidget):
             sound_txt = "开" if et.get("sound_enabled") else "关"
             if et.get("sound_enabled"):
                 sound_txt += " · " + (et.get("sound_path") or "未选择")
-            vals = [et["name"], (et.get("hotkey") or "—").upper(), sound_txt,
-                    f"{int(round(float(et.get('volume', 0.8)) * 100))}%", et.get("color") or "", str(r + 1)]
-            for c, v in enumerate(vals):
+            # 列：0 启用 1 名称 2 快捷键 3 绑定功能(下拉) 4 音效 5 音量 6 颜色 7 顺序
+            cols = {
+                1: et["name"],
+                2: (et.get("hotkey") or "—").upper(),
+                4: sound_txt,
+                5: f"{int(round(float(et.get('volume', 0.8)) * 100))}%",
+                6: et.get("color") or "",
+                7: str(r + 1),
+            }
+            for c, v in cols.items():
                 it = QTableWidgetItem(str(v))
-                if c >= 2:
+                if c in (2, 4, 5, 6, 7):
                     it.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                if c == 4:
+                if c == 6:
                     col = QColor(et.get("color") or "#4FC3F7")
                     it.setForeground(col)
                     it.setBackground(QColor(col.red(), col.green(), col.blue(), 40))
                 if c == 2 and et["id"] in conflicts:
                     it.setForeground(QColor("#ffb74d"))
-                if et["id"] < 0 and c == 0:
+                if c == 1 and et["id"] < 0:
                     it.setToolTip("新增事件（未保存）")
-                self.table.setItem(r, c + 1, it)
+                self.table.setItem(r, c, it)
+            combo = QComboBox()
+            combo.addItem("无", "")
+            combo.addItem("开始对局", "match_start")
+            combo.addItem("结束对局", "match_end")
+            cur = et.get("bind_function") or ""
+            idx = combo.findData(cur)
+            combo.setCurrentIndex(idx if idx >= 0 else 0)
+            combo.setToolTip("把该行的快捷键绑定为对局功能；触发时执行功能并照常记录本事件")
+            combo.currentIndexChanged.connect(
+                lambda _i, eid=et["id"], cb=combo: self._on_bind_changed(eid, cb))
+            self.table.setCellWidget(r, 3, combo)
         self.table.blockSignals(False)
         self._update_dirty_ui()
+
+    def _on_bind_changed(self, eid, combo: QComboBox) -> None:
+        et = next((e for e in self._draft if e["id"] == eid), None)
+        if et is None:
+            return
+        val = combo.currentData() or ""
+        if val == (et.get("bind_function") or ""):
+            return
+        et["bind_function"] = val
+        self._mark_dirty()
+        self._update_labels()
+
+    def _duplicate_bind_messages(self) -> list[str]:
+        labels = {"match_start": "开始对局", "match_end": "结束对局"}
+        groups: dict[str, list[str]] = {}
+        for et in self._draft:
+            fn = et.get("bind_function") or ""
+            if fn:
+                groups.setdefault(fn, []).append(et.get("name") or "未命名")
+        msgs = []
+        for fn, names in groups.items():
+            if len(names) > 1:
+                msgs.append(f"「{labels.get(fn, fn)}」按钮已绑定到多个事件行：{'、'.join(names)}")
+        return msgs
 
     def _update_labels(self) -> None:
         if self._pid == self.app.active_profile_id():
@@ -243,6 +289,14 @@ class EventsPage(QWidget):
         if special_msgs:
             prefix = "　" if self.conflict_label.text() else ""
             self.conflict_label.setText(self.conflict_label.text() + prefix + "⚠ " + "；".join(special_msgs) + "。")
+        dup_msgs = self._duplicate_bind_messages()
+        if dup_msgs:
+            prefix = "　" if self.conflict_label.text() else ""
+            self.conflict_label.setText(
+                self.conflict_label.text() + prefix + "⚠ 绑定功能重复：" + "；".join(dup_msgs) + "。同一功能只能绑定一行。")
+
+    def has_unsaved_changes(self) -> bool:
+        return bool(self._dirty)
 
     def _update_dirty_ui(self) -> None:
         self.btn_save.setEnabled(self._dirty and self._pid is not None)
@@ -290,7 +344,7 @@ class EventsPage(QWidget):
         dlg = EventEditDialog(self, self.app.audio)
         if dlg.exec() == dlg.DialogCode.Accepted:
             v = dlg.values()
-            et = {"id": self._tmp_seq, **v}
+            et = {"id": self._tmp_seq, "bind_function": "", **v}
             self._tmp_seq -= 1
             self._draft.append(et)
             self._mark_dirty()
@@ -387,6 +441,11 @@ class EventsPage(QWidget):
                     QMessageBox.warning(self, "无法保存", f"事件“{name}”的快捷键无效：{msg}")
                     self.table.selectRow(i)
                     return False
+        dup_msgs = self._duplicate_bind_messages()
+        if dup_msgs:
+            QMessageBox.warning(self, "绑定功能重复",
+                                "同一功能只能绑定一个事件行：\n" + "\n".join(dup_msgs))
+            return False
         conflicts = find_conflicts(self._draft)
         if conflicts:
             r = QMessageBox.question(
@@ -407,6 +466,7 @@ class EventsPage(QWidget):
                     "sound_path": et.get("sound_path") or "",
                     "volume": float(et.get("volume", 0.8)),
                     "color": et.get("color") or "#4FC3F7", "sort_order": i,
+                    "bind_function": et.get("bind_function") or "",
                 }
                 if et["id"] > 0:
                     self.app.db.update_event_type(et["id"], **kw)

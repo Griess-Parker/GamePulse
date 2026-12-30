@@ -16,6 +16,9 @@ SOUND_DESC = {
     "highlight.wav": "高光时刻：C6-E6-G6 三连上行和弦",
     "danger.wav": "危险提示：660Hz 三连急促脉冲",
     "mark.wav": "通用标记：1000Hz 短促点击音",
+    "anchor.wav": "录像同步锚点：880→1318Hz 双音提示",
+    "match_start.wav": "对局开始：C5-E5-A5-E6 上行明亮四连音",
+    "match_end.wav": "对局结束：C6-G5-C5 下行收尾长音",
 }
 
 
@@ -67,10 +70,14 @@ class SoundsPage(QWidget):
         self.snd_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.snd_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         hh = self.snd_table.horizontalHeader()
-        hh.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        hh.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
         hh.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        hh.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        self.snd_table.setMaximumHeight(210)
+        hh.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
+        self.snd_table.setColumnWidth(0, 138)
+        self.snd_table.setColumnWidth(2, 88)
+        self.snd_table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.snd_table.verticalHeader().setDefaultSectionSize(30)
+        self.snd_table.setFixedHeight(40 + len(DEFAULT_SOUND_FILES) * 30)
         for r, name in enumerate(DEFAULT_SOUND_FILES):
             self.snd_table.setItem(r, 0, QTableWidgetItem(name))
             self.snd_table.setItem(r, 1, QTableWidgetItem(SOUND_DESC.get(name, "")))

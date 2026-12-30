@@ -17,6 +17,8 @@ class ProfilesPage(QWidget):
         super().__init__(parent)
         self.app = app
         self._current_pid: int | None = None
+        self._dirty = False
+        self._loading = False
         self._build()
         self.app.subscribe("profiles", lambda *_: self.refresh())
 
@@ -68,15 +70,18 @@ class ProfilesPage(QWidget):
         self.desc_edit.setMaximumHeight(110)
         self.desc_edit.setPlaceholderText("配置说明（可选）")
         form.addRow("说明", self.desc_edit)
+        self.name_edit.textChanged.connect(self._mark_dirty)
+        self.mode_edit.textChanged.connect(self._mark_dirty)
+        self.desc_edit.textChanged.connect(self._mark_dirty)
         right.vbox.addLayout(form)
         self.meta_label = QLabel("")
         self.meta_label.setObjectName("muted")
         right.vbox.addWidget(self.meta_label)
         row = QHBoxLayout()
-        b_save = make_button("保存修改", "primary")
+        b_save = make_button("保存", "primary")
         b_save.clicked.connect(self._save)
         row.addWidget(b_save)
-        b_events = make_button("编辑此配置的事件 / 快捷键 / 音效")
+        b_events = make_button("编辑")
         b_events.clicked.connect(self._goto_events)
         row.addWidget(b_events)
         row.addStretch(1)
@@ -126,9 +131,12 @@ class ProfilesPage(QWidget):
         if not p:
             return
         self._current_pid = pid
+        self._loading = True
         self.name_edit.setText(p["game_name"])
         self.mode_edit.setText(p.get("game_mode") or "")
         self.desc_edit.setPlainText(p.get("description") or "")
+        self._loading = False
+        self._dirty = False
         ets = self.app.db.list_event_types(pid)
         self.meta_label.setText(
             f"配置 ID {pid} · 事件 {len(ets)} 个 · 创建于 {p.get('created_at', '')[:19]}"
@@ -144,16 +152,24 @@ class ProfilesPage(QWidget):
         self.app.db.update_profile(self._current_pid, game_name=name,
                                    game_mode=self.mode_edit.text().strip(),
                                    description=self.desc_edit.toPlainText().strip())
+        self._dirty = False
         self.app.emit_change("profiles")
         QMessageBox.information(self, "已保存", "配置已保存")
+
+    def _mark_dirty(self, *_args) -> None:
+        if self._loading:
+            return
+        self._dirty = True
+
+    def has_unsaved_changes(self) -> bool:
+        return bool(self._dirty)
 
     def _new(self) -> None:
         name, ok = QInputDialog.getText(self, "新建游戏配置", "游戏名称：")
         if not ok or not name.strip():
             return
-        dp = self.app.db.get_default_profile()
-        pid = self.app.db.create_profile(name.strip(), "", "",
-                                         copy_from=dp["id"] if dp else None)
+        # 新增配置使用统一默认事件模板：F1 对局开始 / F2 对局结束
+        pid = self.app.db.create_profile(name.strip(), "", "")
         self._current_pid = pid
         self.app.emit_change("profiles")
 

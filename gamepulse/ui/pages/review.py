@@ -11,17 +11,16 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ... import paths
-from ...core import exporter, video_sync
+from ...core import exporter, stats as stats_mod, video_sync
 from ...core.database import iso_utc
+from ..dialogs import MatchManagerDialog
 from .. import theme
 from ..widgets import Card, HeartRateChart, StatCard, fmt_duration, fmt_elapsed_s, fmt_num, make_button
 
 VIEW_OPTIONS = [
-    ("全部阶段（基线 | 游戏 | 恢复）", "all"),
+    ("全部阶段", "all"),
     ("仅游戏阶段", "gaming"),
-    ("仅赛前基线", "baseline"),
-    ("仅赛后恢复", "recovery"),
-    ("游戏 + 恢复", "gaming_recovery"),
+    ("赛前+赛后", "baseline_recovery"),
 ]
 
 
@@ -169,6 +168,7 @@ class ReviewPage(QWidget):
         self.app = app
         self._sid = ""
         self._session: dict | None = None
+        self._matches: list[dict] = []
         self._samples: list[dict] = []
         self._events: list[dict] = []
         self._gaps: list[dict] = []
@@ -200,6 +200,9 @@ class ReviewPage(QWidget):
         b_ref = make_button("刷新")
         b_ref.clicked.connect(lambda: self.refresh_sessions(keep=True))
         top.addWidget(b_ref)
+        b_manage = make_button("管理对局")
+        b_manage.clicked.connect(self._manage_matches)
+        top.addWidget(b_manage)
         lay.addLayout(top)
 
         # 信息条：第一行 游戏名 + 时间信息 + 完整性；第二行 备注 + 操作按钮
@@ -261,10 +264,15 @@ class ReviewPage(QWidget):
         crow = QHBoxLayout()
         crow.addWidget(QLabel("曲线视角"))
         self.view_combo = QComboBox()
+        self.view_combo.setMinimumWidth(250)
         for label, key in VIEW_OPTIONS:
             self.view_combo.addItem(label, key)
-        self.view_combo.currentIndexChanged.connect(self._update_chart)
+        self.view_combo.currentIndexChanged.connect(self._on_view_changed)
         crow.addWidget(self.view_combo)
+        self.context_cb = QCheckBox("含对局前后上下文（前30s/后60s）")
+        self.context_cb.toggled.connect(self._update_chart)
+        self.context_cb.setVisible(False)
+        crow.addWidget(self.context_cb)
         self.show_events_cb = QCheckBox("显示事件标记")
         self.show_events_cb.setChecked(True)
         self.show_events_cb.toggled.connect(self._update_chart)
@@ -389,7 +397,66 @@ class ReviewPage(QWidget):
         if sid:
             self.load_session(sid)
 
-    def load_session(self, sid: str) -> None:
+    SESSION_CARD_LABELS = {
+        "avg": "平均心率", "max": "最高心率", "min": "最低心率", "points": "有效采样点",
+        "missing": "数据缺失比例", "events": "事件数量", "base_avg": "基线平均心率",
+        "end_bpm": "结束时心率", "rec_avg": "恢复期平均", "rec_end": "恢复期末心率",
+    }
+    MATCH_CARD_LABELS = {
+        "avg": "对局平均心率", "max": "对局最高心率", "min": "对局最低心率", "points": "有效采样点",
+        "missing": "数据缺失比例", "events": "对局事件数", "base_avg": "对局时长",
+        "end_bpm": "开局30秒平均", "rec_avg": "收尾30秒平均", "rec_end": "赛后60秒平均",
+    }
+
+    def _selected_match(self) -> dict | None:
+        if not self._session:
+            return None
+        data = self.view_combo.currentData()
+        if not isinstance(data, str) or not data.startswith("match:"):
+            return None
+        mid = data.split(":", 1)[1]
+        return next((m for m in self._matches if m["id"] == mid), None)
+
+    def _view_events(self) -> list[dict]:
+        m = self._selected_match()
+        if not m:
+            return list(self._events)
+        evs = [e for e in self._events if e.get("match_id") == m["id"]]
+        evs.sort(key=lambda e: (e.get("timestamp_epoch") or 0, e.get("elapsed_ms") or 0))
+        return evs
+
+    def _event_display_ms(self, ev: dict) -> int:
+        m = self._selected_match()
+        if m:
+            t = stats_mod.event_match_seconds(ev, m)
+            return int(round((t or 0.0) * 1000))
+        return int(ev.get("elapsed_ms") or 0)
+
+    def _match_duration_ms(self, match: dict) -> int:
+        start, end = stats_mod.match_bounds(match)
+        return max(0, int(round((end - start) * 1000)))
+
+    def _session_elapsed_for_epoch(self, epoch: float, fallback_ms: int) -> int:
+        """把系统时间换算为会话游戏阶段 elapsed_ms（优先取最近采样点的 elapsed）。"""
+        best = None
+        for r in self._samples:
+            if r.get("phase") != "gaming" or r.get("elapsed_ms") is None:
+                continue
+            d = abs(float(r.get("timestamp_epoch") or 0) - epoch)
+            if best is None or d < best[0]:
+                best = (d, int(r["elapsed_ms"]))
+        if best and best[0] <= 5000.0:
+            return best[1]
+        return int(fallback_ms)
+
+    @staticmethod
+    def _fmt_clock(epoch) -> str:
+        try:
+            return datetime.fromtimestamp(float(epoch)).strftime("%H:%M:%S")
+        except Exception:  # noqa: BLE001
+            return "--"
+
+    def load_session(self, sid: str, keep_view: bool = False) -> None:
         self._sid = sid
         self._session = self.app.db.get_session(sid)
         if not self._session:
@@ -397,41 +464,110 @@ class ReviewPage(QWidget):
         self._samples = self.app.db.get_samples(sid)
         self._events = self.app.db.list_events(sid)
         self._gaps = self.app.db.list_gaps(sid)
+        self._matches = self.app.db.list_matches_asc(sid)
+        prev_view = self.view_combo.currentData() if keep_view else None
+        self.view_combo.blockSignals(True)
+        self.view_combo.clear()
+        for label, key in VIEW_OPTIONS:
+            self.view_combo.addItem(label, key)
+        for m in self._matches:
+            start_txt = self._fmt_clock(m.get("start_epoch"))
+            end_txt = self._fmt_clock(m.get("end_epoch")) if m.get("end_epoch") else "进行中"
+            dur_ms = self._match_duration_ms(m)
+            label = f"对局 #{m.get('match_no')} · {start_txt}-{end_txt} · {fmt_duration(dur_ms)}"
+            self.view_combo.addItem(label, f"match:{m['id']}")
+        idx = self.view_combo.findData(prev_view) if prev_view is not None else -1
+        if idx < 0:
+            idx = 0
+        self.view_combo.setCurrentIndex(idx)
+        self.view_combo.blockSignals(False)
+        self._refresh_view()
+
+    def _on_view_changed(self, *_args) -> None:
+        if not self._session:
+            return
+        self._refresh_view()
+
+    def _refresh_view(self) -> None:
+        if not self._session:
+            return
         s = self._session
-        self.info_game.setText((s.get("game_name") or "--") + (f" · {s['game_mode']}" if s.get("game_mode") else ""))
-        try:
-            date_txt = datetime.fromisoformat(s.get("start_time_local") or "").strftime("%Y-%m-%d %H:%M:%S")
-        except Exception:  # noqa: BLE001
-            date_txt = s.get("start_time_local") or "--"
-        self.info_meta.setText(
-            f"{date_txt} · 时长 {fmt_duration(s.get('duration_ms') or 0)} · 事件 {len(self._events)} 条")
-        self.info_meta.setToolTip(
-            f"会话 ID：{sid}　状态：{theme.SESSION_STATUS_LABEL.get(s.get('status'), s.get('status'))}")
-        integ = s.get("integrity_status") or "complete"
-        # 醒目标签只留给异常状态：完整=中性灰，部分缺失=橙，异常中断=红
-        bg, fg = {"complete": ("#232f3e", "#c9d4e3"), "partial": ("#6b4a12", "#ffd27a"),
-                  "interrupted": ("#6e2323", "#ff9a9a")}.get(integ, ("#232f3e", "#c9d4e3"))
-        self.integrity_label.setText("完整性：" + theme.INTEGRITY_LABEL.get(integ, integ))
-        self.integrity_label.setStyleSheet(f"background:{bg}; color:{fg}; border-radius:10px; padding:3px 12px;")
-        self.notes_label.setText("备注：" + (s.get("notes") or "（无）"))
-
-        avg, mx, mn = s.get("average_bpm"), s.get("max_bpm"), s.get("min_bpm")
-        self.stat_cards["avg"].set_value(fmt_num(avg))
-        self.stat_cards["max"].set_value(fmt_num(mx, 0))
-        self.stat_cards["min"].set_value(fmt_num(mn, 0))
-        self.stat_cards["points"].set_value(str(s.get("valid_points") or 0))
-        missing_ratio = float(s.get("missing_ratio") or 0)
-        self.stat_cards["missing"].set_value(f"{missing_ratio * 100:.1f}%",
-                                              theme.ORANGE if missing_ratio > 0.10 else None)
-        self.stat_cards["events"].set_value(str(len(self._events)))
-        self.stat_cards["base_avg"].set_value(fmt_num(s.get("baseline_avg")))
-        self.stat_cards["end_bpm"].set_value(fmt_num(s.get("end_bpm"), 0))
-        self.stat_cards["rec_avg"].set_value(fmt_num(s.get("recovery_avg")))
-        self.stat_cards["rec_end"].set_value(fmt_num(s.get("recovery_end_bpm"), 0))
-
-        self.video_path_edit.setText(s.get("video_path") or "")
-        self.video_start_edit.setText(s.get("video_start_utc") or "")
-        self.video_offset_spin.setValue(int(s.get("video_offset_ms") or 0))
+        match = self._selected_match()
+        self.context_cb.setVisible(bool(match))
+        if not match:
+            self.info_game.setText((s.get("game_name") or "--") +
+                                   (f" · {s['game_mode']}" if s.get("game_mode") else ""))
+            try:
+                date_txt = datetime.fromisoformat(s.get("start_time_local") or "").strftime("%Y-%m-%d %H:%M:%S")
+            except Exception:  # noqa: BLE001
+                date_txt = s.get("start_time_local") or "--"
+            self.info_meta.setText(
+                f"{date_txt} · 时长 {fmt_duration(s.get('duration_ms') or 0)} · "
+                f"事件 {len(self._events)} 条 · 对局 {len(self._matches)} 场")
+            self.info_meta.setToolTip(
+                f"会话 ID：{self._sid}　状态：{theme.SESSION_STATUS_LABEL.get(s.get('status'), s.get('status'))}"
+                "　可在「曲线视角」选择单个对局查看")
+            integ = s.get("integrity_status") or "complete"
+            bg, fg = {"complete": ("#232f3e", "#c9d4e3"), "partial": ("#6b4a12", "#ffd27a"),
+                      "interrupted": ("#6e2323", "#ff9a9a")}.get(integ, ("#232f3e", "#c9d4e3"))
+            self.integrity_label.setText("完整性：" + theme.INTEGRITY_LABEL.get(integ, integ))
+            self.integrity_label.setStyleSheet(
+                f"background:{bg}; color:{fg}; border-radius:10px; padding:3px 12px;")
+            self.notes_label.setText("备注：" + (s.get("notes") or "（无）"))
+            for k, label in self.SESSION_CARD_LABELS.items():
+                self.stat_cards[k].title_label.setText(label)
+            avg, mx, mn = s.get("average_bpm"), s.get("max_bpm"), s.get("min_bpm")
+            self.stat_cards["avg"].set_value(fmt_num(avg))
+            self.stat_cards["max"].set_value(fmt_num(mx, 0))
+            self.stat_cards["min"].set_value(fmt_num(mn, 0))
+            self.stat_cards["points"].set_value(str(s.get("valid_points") or 0))
+            missing_ratio = float(s.get("missing_ratio") or 0)
+            self.stat_cards["missing"].set_value(f"{missing_ratio * 100:.1f}%",
+                                                  theme.ORANGE if missing_ratio > 0.10 else None)
+            self.stat_cards["events"].set_value(str(len(self._events)))
+            self.stat_cards["base_avg"].set_value(fmt_num(s.get("baseline_avg")))
+            self.stat_cards["end_bpm"].set_value(fmt_num(s.get("end_bpm"), 0))
+            self.stat_cards["rec_avg"].set_value(fmt_num(s.get("recovery_avg")))
+            self.stat_cards["rec_end"].set_value(fmt_num(s.get("recovery_end_bpm"), 0))
+            self.video_path_edit.setText(s.get("video_path") or "")
+            self.video_start_edit.setText(s.get("video_start_utc") or "")
+            self.video_offset_spin.setValue(int(s.get("video_offset_ms") or 0))
+        else:
+            dur_ms = self._match_duration_ms(match)
+            evs = self._view_events()
+            self.info_game.setText(
+                f"{(s.get('game_name') or '--')} · 对局 #{match.get('match_no')}")
+            self.info_meta.setText(
+                f"所属会话 {(s.get('start_time_local') or '')[:16].replace('T', ' ')} · "
+                f"{self._fmt_clock(match.get('start_epoch'))} – "
+                f"{self._fmt_clock(match.get('end_epoch')) if match.get('end_epoch') else '进行中'} · "
+                f"时长 {fmt_duration(dur_ms)} · 事件 {len(evs)} 条")
+            self.info_meta.setToolTip(f"会话 ID：{self._sid}　对局 ID：{match['id']}")
+            active = match.get("status") == "active"
+            self.integrity_label.setText("对局：" + ("进行中" if active else "已完成"))
+            self.integrity_label.setStyleSheet(
+                "background:#164a70; color:#8fd6ff; border-radius:10px; padding:3px 12px;" if active
+                else "background:#232f3e; color:#c9d4e3; border-radius:10px; padding:3px 12px;")
+            self.notes_label.setText("对局备注：" + (match.get("note") or "（无）"))
+            mstats = stats_mod.compute_match_metrics(
+                self.app.db, match, expected_interval_ms=self.app.cfg.data.expected_interval_ms)
+            for k, label in self.MATCH_CARD_LABELS.items():
+                self.stat_cards[k].title_label.setText(label)
+            self.stat_cards["avg"].set_value(fmt_num(mstats.get("average_bpm")))
+            self.stat_cards["max"].set_value(fmt_num(mstats.get("max_bpm"), 0))
+            self.stat_cards["min"].set_value(fmt_num(mstats.get("min_bpm"), 0))
+            self.stat_cards["points"].set_value(str(mstats.get("valid_points") or 0))
+            mr = float(mstats.get("missing_ratio") or 0)
+            self.stat_cards["missing"].set_value(f"{mr * 100:.1f}%",
+                                                  theme.ORANGE if mr > 0.10 else None)
+            self.stat_cards["events"].set_value(str(len(evs)))
+            self.stat_cards["base_avg"].set_value(fmt_duration(mstats.get("duration_ms") or 0))
+            self.stat_cards["end_bpm"].set_value(fmt_num(mstats.get("start_30s_avg"), 1))
+            self.stat_cards["rec_avg"].set_value(fmt_num(mstats.get("end_30s_avg"), 1))
+            self.stat_cards["rec_end"].set_value(fmt_num(mstats.get("post_60s_avg"), 1))
+            self.video_path_edit.setText(s.get("video_path") or "")
+            self.video_start_edit.setText(s.get("video_start_utc") or "")
+            self.video_offset_spin.setValue(int(s.get("video_offset_ms") or 0))
         self._update_chart()
         self._fill_event_table()
         self._update_buttons()
@@ -439,26 +575,49 @@ class ReviewPage(QWidget):
     def _update_chart(self, *_args) -> None:
         if not self._session:
             return
-        sid = self._sid
-        dur_g = int(self._session.get("duration_ms") or 0)
+        match = self._selected_match()
+        mode = self.view_combo.currentData()
+        if match:
+            before = 30000 if self.context_cb.isChecked() else 0
+            after = 60000 if self.context_cb.isChecked() else 0
+            rows = stats_mod.samples_for_match(self.app.db, match, before, after, valid_only=False)
+            samples = []
+            for r in rows:
+                rr = dict(r)
+                rr["elapsed_ms"] = int(round(r["_match_t"] * 1000))
+                rr["phase"] = "gaming"
+                samples.append(rr)
+            events = []
+            for ev in self._view_events():
+                t = stats_mod.event_match_seconds(ev, match)
+                if t is None:
+                    continue
+                ee = dict(ev)
+                ee["elapsed_ms"] = int(round(t * 1000))
+                events.append(ee)
+            self.chart.set_data(samples, events, mode="gaming",
+                                show_events=self.show_events_cb.isChecked(), session=None,
+                                gap_threshold_ms=self.app.cfg.data.gap_threshold_ms)
+            self.chart.set_editable(self.edit_cb.isChecked())
+            return
         base_ms = max([x["elapsed_ms"] for x in self._samples if x["phase"] == "baseline"
                        and x.get("elapsed_ms") is not None] or [0])
         rec_ms = max([x["elapsed_ms"] for x in self._samples if x["phase"] == "recovery"
                       and x.get("elapsed_ms") is not None] or [0])
-        mode = self.view_combo.currentData()
         self.chart.set_data(self._samples, self._events, mode=mode,
                             show_events=self.show_events_cb.isChecked(), session=self._session,
                             gap_threshold_ms=self.app.cfg.data.gap_threshold_ms,
                             baseline_duration_ms=max(base_ms, int(self._session.get("baseline_duration_ms") or 0)),
                             recovery_duration_ms=max(rec_ms, int(self._session.get("recovery_duration_ms") or 0)))
-        editable = self.edit_cb.isChecked() and mode in ("all", "gaming", "gaming_recovery")
+        editable = self.edit_cb.isChecked() and mode in ("all", "gaming")
         self.chart.set_editable(editable)
 
     def _fill_event_table(self) -> None:
+        evs = self._view_events()
         self.event_table.blockSignals(True)
-        self.event_table.setRowCount(len(self._events))
-        for r, ev in enumerate(self._events):
-            vals = [fmt_duration(ev.get("elapsed_ms") or 0), ev["event_name_snapshot"],
+        self.event_table.setRowCount(len(evs))
+        for r, ev in enumerate(evs):
+            vals = [fmt_duration(self._event_display_ms(ev)), ev["event_name_snapshot"],
                     str(ev.get("heart_rate") if ev.get("heart_rate") is not None else "--"),
                     "已播放" if ev.get("sound_played") else "未播放",
                     "快捷键" if ev.get("source") == "hotkey" else "手动",
@@ -471,6 +630,11 @@ class ReviewPage(QWidget):
                 self.event_table.setItem(r, c, it)
         self.event_table.blockSignals(False)
         self._update_buttons()
+
+    def _can_edit_view(self) -> bool:
+        if self._selected_match() is not None:
+            return True
+        return self.view_combo.currentData() in ("all", "gaming")
 
     def _update_buttons(self) -> None:
         has = bool(self._session)
@@ -487,13 +651,13 @@ class ReviewPage(QWidget):
             return None
         it = self.event_table.item(rows[0].row(), 0)
         eid = it.data(Qt.ItemDataRole.UserRole) if it else None
-        for ev in self._events:
+        for ev in self._view_events():
             if ev["id"] == eid:
                 return ev
         return None
 
     def _row_of_event(self, eid: str) -> int:
-        for r, ev in enumerate(self._events):
+        for r, ev in enumerate(self._view_events()):
             if ev["id"] == eid:
                 return r
         return -1
@@ -506,7 +670,7 @@ class ReviewPage(QWidget):
         self._show_event_info(eid)
 
     def _show_event_info(self, eid: str) -> None:
-        ev = next((e for e in self._events if e["id"] == eid), None)
+        ev = next((e for e in self._view_events() if e["id"] == eid), None)
         if not ev:
             return
         ts = ""
@@ -517,8 +681,9 @@ class ReviewPage(QWidget):
         sound = "已播放" if ev.get("sound_played") else "未播放/无音效"
         if ev.get("sound_play_timestamp"):
             sound += f"（{ev['sound_play_timestamp'][11:23]}）"
+        tlabel = "对局时间" if self._selected_match() else "游戏时间"
         self.event_info.setText(
-            f"选中：{ev['event_name_snapshot']} · 游戏时间 {fmt_duration(ev.get('elapsed_ms') or 0)} · "
+            f"选中：{ev['event_name_snapshot']} · {tlabel} {fmt_duration(self._event_display_ms(ev))} · "
             f"系统时间 {ts} · 当时心率 {ev.get('heart_rate') or '--'} BPM · 音效{sound}"
             + (f" · 备注：{ev['notes']}" if ev.get("notes") else ""))
 
@@ -529,10 +694,9 @@ class ReviewPage(QWidget):
             self._show_event_info(ev["id"])
 
     def _toggle_edit(self, on: bool) -> None:
-        mode = self.view_combo.currentData()
-        if on and mode not in ("all", "gaming", "gaming_recovery"):
+        if on and not self._can_edit_view():
             self.edit_cb.setChecked(False)
-            QMessageBox.information(self, "提示", "请切换到“全部阶段 / 仅游戏阶段 / 游戏+恢复”视图后再拖动事件。")
+            QMessageBox.information(self, "提示", "请切换到“全部阶段 / 仅游戏阶段 / 某个对局”视图后再拖动事件。")
             return
         self.chart.set_editable(on)
         if on:
@@ -542,10 +706,9 @@ class ReviewPage(QWidget):
 
     def _toggle_add(self, on: bool) -> None:
         if on:
-            mode = self.view_combo.currentData()
-            if mode not in ("all", "gaming", "gaming_recovery"):
+            if not self._can_edit_view():
                 self.btn_add.setChecked(False)
-                QMessageBox.information(self, "提示", "请切换到“全部阶段 / 仅游戏阶段 / 游戏+恢复”视图后再在曲线上添加事件。")
+                QMessageBox.information(self, "提示", "请切换到“全部阶段 / 仅游戏阶段 / 某个对局”视图后再在曲线上添加事件。")
                 return
             self.edit_cb.setChecked(False)
             self.chart.set_add_mode(True)
@@ -586,6 +749,38 @@ class ReviewPage(QWidget):
     def _on_chart_clicked(self, x_s: float) -> None:
         if not self.btn_add.isChecked() or not self._session:
             return
+        match = self._selected_match()
+        if match:
+            dur_ms = self._match_duration_ms(match)
+            elapsed_ms = int(round(x_s * 1000))
+            if elapsed_ms < 0 or elapsed_ms > dur_ms:
+                self.event_info.setText("事件只能添加在对局时间范围内")
+                return
+            self.btn_add.setChecked(False)
+            dlg = _AddEventDialog(self, self._event_types_for_dialog(), elapsed_ms)
+            if dlg.exec() != dlg.DialogCode.Accepted:
+                return
+            v = dlg.values()
+            epoch = float(match.get("start_epoch") or 0) + elapsed_ms / 1000.0
+            nearest = self.chart.nearest_sample(x_s)
+            hr = nearest[1] if nearest else None
+            eid = str(uuid.uuid4())
+            elapsed_session = self._session_elapsed_for_epoch(
+                epoch, int((match.get("start_elapsed_ms") or 0) + elapsed_ms))
+            self.app.db.insert_event({
+                "id": eid, "session_id": self._sid, "match_id": match["id"],
+                "event_type_id": v["event_type_id"], "event_name_snapshot": v["name"],
+                "color_snapshot": v["color"], "timestamp_utc": iso_utc(epoch),
+                "timestamp_epoch": epoch, "elapsed_ms": elapsed_session, "phase": "gaming",
+                "heart_rate": hr, "sound_played": 0, "sound_play_timestamp": None,
+                "sound_play_mono": None, "notes": v["notes"], "source": "manual",
+                "created_at": iso_utc(epoch),
+            })
+            self._refresh_after_event_change("已添加事件到当前对局")
+            r = self._row_of_event(eid)
+            if r >= 0:
+                self.event_table.selectRow(r)
+            return
         mode = self.view_combo.currentData()
         dur_ms = int(self._session.get("duration_ms") or 0)
         if mode == "all" and x_s < 0:
@@ -622,6 +817,21 @@ class ReviewPage(QWidget):
     def _on_event_moved(self, eid: str, x_s: float) -> None:
         if not self._session:
             return
+        match = self._selected_match()
+        if match:
+            dur_ms = self._match_duration_ms(match)
+            rel_ms = int(round(max(0.0, min(x_s, dur_ms / 1000.0)) * 1000))
+            epoch = float(match.get("start_epoch") or 0) + rel_ms / 1000.0
+            nearest = self.chart.nearest_sample(rel_ms / 1000.0)
+            elapsed_session = self._session_elapsed_for_epoch(
+                epoch, int((match.get("start_elapsed_ms") or 0) + rel_ms))
+            fields = {"elapsed_ms": elapsed_session, "timestamp_epoch": epoch,
+                      "timestamp_utc": iso_utc(epoch)}
+            if nearest:
+                fields["heart_rate"] = nearest[1]
+            self.app.db.update_event(eid, **fields)
+            self._refresh_after_event_change("事件时间已更新")
+            return
         dur_ms = int(self._session.get("duration_ms") or 0)
         elapsed_ms = int(round(max(0.0, x_s) * 1000))
         if dur_ms > 0:
@@ -639,10 +849,30 @@ class ReviewPage(QWidget):
         if not ev:
             QMessageBox.information(self, "提示", "请先在列表中选择一个事件")
             return
-        dlg = _EditEventDialog(self, ev)
+        match = self._selected_match()
+        ev_for_dlg = dict(ev)
+        if match:
+            ev_for_dlg["elapsed_ms"] = self._event_display_ms(ev)
+        dlg = _EditEventDialog(self, ev_for_dlg)
         if dlg.exec() != dlg.DialogCode.Accepted:
             return
         v = dlg.values()
+        if match:
+            dur_ms = self._match_duration_ms(match)
+            rel_ms = int(round(max(0.0, v["elapsed_s"]) * 1000))
+            if rel_ms > dur_ms:
+                r = QMessageBox.question(self, "超出对局时长",
+                                         f"输入时间超过当前对局时长 {fmt_duration(dur_ms)}，仍要保存吗？")
+                if r != QMessageBox.StandardButton.Yes:
+                    return
+            epoch = float(match.get("start_epoch") or 0) + rel_ms / 1000.0
+            elapsed_session = self._session_elapsed_for_epoch(
+                epoch, int((match.get("start_elapsed_ms") or 0) + rel_ms))
+            self.app.db.update_event(ev["id"], event_name_snapshot=v["name"], notes=v["notes"],
+                                     elapsed_ms=elapsed_session, timestamp_epoch=epoch,
+                                     timestamp_utc=iso_utc(epoch))
+            self._refresh_after_event_change("事件已修改")
+            return
         dur_ms = int((self._session or {}).get("duration_ms") or 0)
         elapsed_ms = int(round(max(0.0, v["elapsed_s"]) * 1000))
         if dur_ms > 0 and elapsed_ms > dur_ms:
@@ -672,7 +902,7 @@ class ReviewPage(QWidget):
     def _refresh_after_event_change(self, msg: str) -> None:
         sid = self._sid
         self._events = self.app.db.list_events(sid)
-        self.load_session(sid)
+        self.load_session(sid, keep_view=True)
         self.event_info.setText(msg)
         self.app.emit_change("sessions")
 
@@ -681,10 +911,28 @@ class ReviewPage(QWidget):
         if not self._session:
             return
         from PySide6.QtWidgets import QInputDialog
+        match = self._selected_match()
+        if match:
+            text, ok = QInputDialog.getMultiLineText(
+                self, f"编辑对局 #{match.get('match_no')} 备注", "备注：", match.get("note") or "")
+            if ok:
+                self.app.db.update_match(match["id"], note=text.strip())
+                self.load_session(self._sid, keep_view=True)
+                self.app.emit_change("sessions")
+            return
         text, ok = QInputDialog.getMultiLineText(self, "编辑会话备注", "备注：", self._session.get("notes") or "")
         if ok:
             self.app.db.update_session(self._sid, notes=text.strip())
-            self.load_session(self._sid)
+            self.load_session(self._sid, keep_view=True)
+            self.app.emit_change("sessions")
+
+    def _manage_matches(self) -> None:
+        if not self._session:
+            return
+        dlg = MatchManagerDialog(self, self.app, self._sid)
+        dlg.exec()
+        if dlg.changed:
+            self.load_session(self._sid, keep_view=True)
             self.app.emit_change("sessions")
 
     def _export_png(self) -> None:

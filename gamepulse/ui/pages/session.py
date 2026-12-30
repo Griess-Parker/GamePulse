@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QHeaderView, QLab
                                QWidget)
 
 from .. import theme
-from ..dialogs import EndSessionDialog
+from ..dialogs import EndSessionDialog, end_session_with_prompt
 from ..widgets import Card, Pill, fmt_duration, make_button
 
 PHASE_CN = {"baseline": "赛前基线", "gaming": "游戏", "paused": "暂停", "recovery": "赛后恢复"}
@@ -136,8 +136,8 @@ class SessionPage(QWidget):
         if dlg.exec() != dlg.DialogCode.Accepted:
             return
         enter, sec = dlg.values()
-        res = self.app.engine.end_session(enter, sec)
-        if res.get("ok") and res.get("phase") == "idle":
+        res = end_session_with_prompt(self.app, self, enter, sec)
+        if res and res.get("ok") and res.get("phase") == "idle":
             self.app.emit_change("sessions")
             sid = res.get("session_id")
             if sid:

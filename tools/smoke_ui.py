@@ -26,6 +26,15 @@ from gamepulse.ui.theme import QSS  # noqa: E402
 
 SHOTS = os.path.join(ROOT, "tools", "shots")
 MONO_BASE = time.monotonic() - 5000.0
+
+
+def wait_until(cond, timeout=3.0):
+    end = time.time() + timeout
+    while time.time() < end:
+        if cond():
+            return True
+        time.sleep(0.01)
+    return False
 os.makedirs(SHOTS, exist_ok=True)
 
 
@@ -105,7 +114,15 @@ def seed_history(db, profile_id, ets, game_name, mode, start_epoch, dur_s, base,
         extra["recovery_duration_ms"] = rdur * 1000
     db.insert_samples(rows, commit=True)
     stats_mod.compute_and_update_session(db, sid, 1000, "completed", extra)
-    return sid
+    # 为演示会话建立一场对局（覆盖游戏阶段），并把该范围内事件归入对局
+    m = db.create_match(sid, gstart, game_profile_id=profile_id, game_name=game_name,
+                        game_mode=mode, start_elapsed_ms=base_dur * 1000,
+                        start_mono_ns=int((MONO_BASE + base_dur) * 1e9))
+    end_epoch = gstart + dur_s
+    db.end_match(m["id"], end_epoch, end_elapsed_ms=int(round((end_epoch - start_epoch) * 1000)),
+                 end_mono_ns=int((MONO_BASE + base_dur + dur_s) * 1e9))
+    db.assign_unassigned_to_match(m["id"])
+    return sid, m["id"]
 
 
 def shot(win, name):
@@ -144,14 +161,14 @@ profiles = ctl.db.list_profiles()
 pid = profiles[0]["id"]
 ets = ctl.db.list_event_types(pid)
 now = time.time()
-sid1 = seed_history(ctl.db, pid, ets, "示例射击游戏", "示例模式A", now - 86400 * 2, 900,
-                    base=62, peak=134,
-                    events_spec=[(45, 0, "首杀"), (120, 1), (300, 2, "翻盘关键团"), (301, 3), (520, 0),
-                                 (780, 4, "空袭标记")])
-sid2 = seed_history(ctl.db, pid, ets, "示例射击游戏", "示例模式B", now - 86400, 720, base=64, peak=142,
-                    gap_at=(200, 210), events_spec=[(60, 0), (240, 3), (500, 2), (650, 1)])
-sid3 = seed_history(ctl.db, pid, ets, "示例竞速游戏", "示例模式C", now - 3600 * 5, 600, base=66, peak=151,
-                    rec=False, events_spec=[(30, 0), (150, 0), (330, 2), (480, 3, "决赛圈")])
+sid1, mid1 = seed_history(ctl.db, pid, ets, "示例射击游戏", "示例模式A", now - 86400 * 2, 900,
+                          base=62, peak=134,
+                          events_spec=[(45, 0, "首杀"), (120, 1), (300, 2, "翻盘关键团"), (301, 3), (520, 0),
+                                       (780, 4, "空袭标记")])
+sid2, mid2 = seed_history(ctl.db, pid, ets, "示例射击游戏", "示例模式B", now - 86400, 720, base=64, peak=142,
+                          gap_at=(200, 210), events_spec=[(60, 0), (240, 3), (500, 2), (650, 1)])
+sid3, mid3 = seed_history(ctl.db, pid, ets, "示例竞速游戏", "示例模式C", now - 3600 * 5, 600, base=66, peak=151,
+                          rec=False, events_spec=[(30, 0), (150, 0), (330, 2), (480, 3, "决赛圈")])
 ctl.emit_change("sessions")
 p_home = win.pages["home"]
 p_home.reload_events()
@@ -161,6 +178,13 @@ app.processEvents()
 shot(win, "01_home_idle.png")
 # 回归：在首页切换游戏配置后，“当前事件”按钮必须同步为该配置的启用事件
 _test_pid = ctl.db.create_profile("冒烟切换配置", "测试", "")
+# 新增游戏配置的默认事件：F1 对局开始 / F2 对局结束（绑定功能 + 专用音效）
+_def_ets = ctl.db.list_event_types(_test_pid)
+assert [e["name"] for e in _def_ets] == ["对局开始", "对局结束"], [e["name"] for e in _def_ets]
+assert [(e["hotkey"], e["bind_function"], e["sound_path"], e["enabled"]) for e in _def_ets] == [
+    ("f1", "match_start", "match_start.wav", 1),
+    ("f2", "match_end", "match_end.wav", 1),
+], _def_ets
 ctl.db.create_event_type(_test_pid, name="切换测试事件", hotkey="f6", enabled=1, color="#4FC3F7")
 p_home.reload_profiles()
 _i = p_home.profile_combo.findData(_test_pid)
@@ -168,7 +192,8 @@ assert _i >= 0
 p_home.profile_combo.setCurrentIndex(_i)
 app.processEvents()
 _names = [et["name"] for _, et in p_home._event_buttons]
-assert _names == ["切换测试事件"], _names
+assert _names == ["对局开始", "对局结束", "切换测试事件"], _names
+print("new profile default events ok")
 p_home.profile_combo.setCurrentIndex(p_home.profile_combo.findData(pid))
 app.processEvents()
 _expected = [e["name"] for e in ctl.db.list_event_types(pid) if e.get("enabled")]
@@ -195,7 +220,9 @@ for i, b in enumerate(bps):
     ctl.engine.post_ws_message(m, time.monotonic(), time.time())
     if i == 4:
         fire_event(ctl.engine, fake_audio, ets[0], "manual")
-        fire_event(ctl.engine, fake_audio, ets[2], "manual")
+        fire_event(ctl.engine, fake_audio, ets[1], "manual")
+        p_home._start_match()  # 通过首页按钮开始对局
+        assert wait_until(lambda: ctl.engine.snapshot().active_match is not None), "match not started"
         # 首页时间锚点按钮：截获音频调用，验证播放的是锚点音效且不真的出声
         _orig_play = ctl.audio.play
         _anchor_sound_calls = []
@@ -240,8 +267,28 @@ app.processEvents()
 assert ov._locked is True
 ov.grab().save(os.path.join(SHOTS, "16_overlay.png"))
 print("overlay ok size=", ov.size(), "pos=", ov.pos(), "locked=", ov._locked)
-ctl.cfg.update(overlay_locked=False)
+# 悬浮窗状态行：简化图标模式 / 关闭 / 赛前后倒计时
+ctl.cfg.update(overlay_locked=False, overlay_extra_mode="icon")
 ctl.apply_overlay_settings()
+app.processEvents()
+time.sleep(0.35)
+app.processEvents()
+assert ov._extra_text().startswith("▶"), ov._extra_text()
+ov.grab().save(os.path.join(SHOTS, "19_overlay_icon_gaming.png"))
+ov._phase = "baseline"; ov._baseline_rem_ms = 45000
+assert ov._extra_text() == "⏳ 00:45", ov._extra_text()
+ov._phase = "recovery"; ov._recovery_rem_ms = 90000
+assert ov._extra_text() == "⏳ 01:30", ov._extra_text()
+ov._phase = "gaming"; ov._elapsed_ms = 65000
+assert ov._extra_text() == "▶ 01:05", ov._extra_text()
+print("overlay icon mode ok extra=", ov._extra_text().encode("unicode_escape").decode())
+ctl.cfg.update(overlay_show_extra=False)
+ctl.apply_overlay_settings()
+ov._phase = "gaming"
+assert ov._extra_text() == "", ov._extra_text()
+ctl.cfg.update(overlay_show_extra=True, overlay_extra_mode="text")
+ctl.apply_overlay_settings()
+app.processEvents()
 ctl.set_overlay_enabled(False)
 app.processEvents()
 assert not ov.isVisible()
@@ -256,6 +303,19 @@ rp = win.pages["review"]
 rp.view_combo.setCurrentIndex(1)
 app.processEvents()
 shot(win, "05_review_gaming.png")
+# 曲线视角选项：删除“游戏 + 恢复”，赛前/赛后合并为一项
+_view_labels = [rp.view_combo.itemText(i) for i in range(rp.view_combo.count())]
+assert not any(("游戏 + 恢复" in x or "仅赛前基线" in x or "仅赛后恢复" in x) for x in _view_labels), _view_labels
+assert "赛前+赛后" in _view_labels, _view_labels
+assert not any("合并" in x for x in _view_labels), _view_labels
+_br_idx = rp.view_combo.findData("baseline_recovery")
+assert _br_idx >= 0, _view_labels
+rp.view_combo.setCurrentIndex(_br_idx)
+app.processEvents()
+assert rp.view_combo.currentData() == "baseline_recovery"
+shot(win, "05b_review_base_recovery.png")
+rp.view_combo.setCurrentIndex(1)
+app.processEvents()
 # 拖动事件测试
 evs = ctl.db.list_events(sid1)
 rp._on_event_moved(evs[0]["id"], 100.0)
@@ -267,6 +327,14 @@ print("drag-move ok:", ev_after["elapsed_ms"])
 png_path = os.path.join(SHOTS, "export_review.png")
 assert rp.chart.export_png(png_path), "png export failed"
 print("png export ok", os.path.getsize(png_path))
+# 曲线视角切换到单个对局
+_midx = rp.view_combo.findData(f"match:{mid1}")
+assert _midx >= 0, "match view not found in review"
+rp.view_combo.setCurrentIndex(_midx)
+app.processEvents()
+assert rp._selected_match() and rp._selected_match()["id"] == mid1
+assert rp.event_table.rowCount() == 6, rp.event_table.rowCount()
+shot(win, "04b_review_match.png")
 win.navigate("history")
 app.processEvents()
 shot(win, "06_history.png")
@@ -282,18 +350,23 @@ shot(win, "09_compare_recovery.png")
 win.pages["compare"].tabs.setCurrentIndex(3)
 app.processEvents()
 shot(win, "10_compare_trend.png")
+_cp = win.pages["compare"]
+assert _cp.match_table.rowCount() >= 2, _cp.match_table.rowCount()
+_cp.tabs.setCurrentIndex(4)
+app.processEvents()
+shot(win, "10a_compare_metrics.png")
 # ---- 录像同步页面：锚点 + 校准 + 回放（含悬浮窗回放模式）----
 ctl.db.create_sync_anchor(sid1, int((MONO_BASE + 90 + 300) * 1e9), now - 86400 * 2 + 390,
-                          phase="gaming", session_elapsed_ms=300000, note="开局团战")
+                          phase="gaming", session_elapsed_ms=300000, note="开局团战", match_id=mid1)
 ctl.db.create_sync_anchor(sid1, int((MONO_BASE + 90 + 620) * 1e9), now - 86400 * 2 + 710,
-                          phase="gaming", session_elapsed_ms=620000)
+                          phase="gaming", session_elapsed_ms=620000, match_id=mid1)
 ctl.emit_change("sessions")
 win.navigate("sync")
 app.processEvents()
 sp = win.pages["sync"]
-idx = sp.session_combo.findData(sid1)
-assert idx >= 0, "sync session not found"
-sp.session_combo.setCurrentIndex(idx)
+idx = sp.match_combo.findData(mid1)
+assert idx >= 0, "sync match not found"
+sp.match_combo.setCurrentIndex(idx)
 app.processEvents()
 assert sp.anchor_table.rowCount() == 2, sp.anchor_table.rowCount()
 sp.anchor_table.selectRow(0)
@@ -340,8 +413,14 @@ assert sp.cal_hk_edit.text() == "CTRL+F11", sp.cal_hk_edit.text()
 assert sp.anchor_sound_combo.currentData() == "anchor.wav"
 assert sp.anchor_sound_cb.isChecked()
 sp.anchor_hk_edit.setText("F12")
+app.processEvents()
+assert sp.has_unsaved_changes()
+win._update_nav_dirty_dots()
+assert "●" in win._nav_buttons["sync"].text(), win._nav_buttons["sync"].text()
 sp._save_key_settings()
 app.processEvents()
+win._update_nav_dirty_dots()
+assert "●" not in win._nav_buttons["sync"].text(), win._nav_buttons["sync"].text()
 assert ctl.cfg.data.sync_anchor_hotkey == "f12"
 assert "F12" in p_home._anchor_button.text(), p_home._anchor_button.text()
 sp.cal_hk_edit.setText("F12")
@@ -414,8 +493,55 @@ print("countdown playback ok")
 win.navigate("profiles")
 app.processEvents()
 shot(win, "11_profiles.png")
+_pp = win.pages["profiles"]
+_ptexts = [b.text() for b in _pp.findChildren(type(win._nav_buttons["home"]))]
+if "编辑" not in _ptexts:
+    from PySide6.QtWidgets import QPushButton as _QPB
+    _ptexts = [b.text() for b in _pp.findChildren(_QPB)]
+assert "编辑" in _ptexts, _ptexts
+assert not any("编辑此配置" in t for t in _ptexts), _ptexts
+_pp.name_edit.setText(_pp.name_edit.text() + " ")
+app.processEvents()
+win._update_nav_dirty_dots()
+assert "●" in win._nav_buttons["profiles"].text(), win._nav_buttons["profiles"].text()
+_pp._load_current()
+app.processEvents()
+win._update_nav_dirty_dots()
+assert "●" not in win._nav_buttons["profiles"].text(), win._nav_buttons["profiles"].text()
+print("sidebar dirty dots + profiles edit label ok")
 win.navigate("events")
 app.processEvents()
+shot(win, "12_events.png")
+# 回归：事件管理每行绑定功能下拉，保存/重复检测/恢复
+ep = win.pages["events"]
+assert ep.table.cellWidget(0, 3) is not None
+_c0 = ep.table.cellWidget(0, 3)
+_c0.setCurrentIndex(_c0.findData(""))
+app.processEvents()
+assert ep._dirty and not ep._duplicate_bind_messages()
+win._update_nav_dirty_dots()
+assert "●" in win._nav_buttons["events"].text(), win._nav_buttons["events"].text()
+assert ep._save_draft()
+app.processEvents()
+win._update_nav_dirty_dots()
+assert "●" not in win._nav_buttons["events"].text(), win._nav_buttons["events"].text()
+_et0_id = ep._draft[0]["id"]
+assert ctl.db.get_event_type(_et0_id)["bind_function"] == ""
+_c0 = ep.table.cellWidget(0, 3)
+_c0.setCurrentIndex(_c0.findData("match_start"))
+app.processEvents()
+assert ep._save_draft()
+app.processEvents()
+assert ctl.db.get_event_type(_et0_id)["bind_function"] == "match_start"
+_c0 = ep.table.cellWidget(0, 3)
+_c1 = ep.table.cellWidget(1, 3)
+_c0.setCurrentIndex(_c0.findData("match_start"))
+_c1.setCurrentIndex(_c1.findData("match_start"))
+app.processEvents()
+assert ep._duplicate_bind_messages(), "duplicate bind should be detected"
+ep._reload_draft()
+app.processEvents()
+print("events bind function ok")
 shot(win, "12_events.png")
 win.navigate("sounds")
 app.processEvents()
@@ -423,8 +549,15 @@ shot(win, "13_sounds.png")
 win.navigate("settings")
 app.processEvents()
 shot(win, "14_settings.png")
+_setp = win.pages["settings"]
+assert _setp.overlay_extra_mode_combo.count() == 2
+assert _setp.overlay_extra_mode_combo.findData("text") >= 0
+assert _setp.overlay_extra_mode_combo.findData("icon") >= 0
+print("overlay settings mode controls ok")
 
 # ---- 结束录制 → 恢复期 → 自动完成 ----
+p_home._end_match()
+assert wait_until(lambda: ctl.engine.snapshot().active_match is None), "match not ended"
 res = ctl.engine.end_session(enter_recovery=True, recovery_seconds=1)
 assert res["ok"], res
 for b in (80, 74):
@@ -438,6 +571,44 @@ print("session finalized:", st.last_session_summary.get("session_id"))
 win.navigate("review", session_id=st.last_session_summary["session_id"])
 app.processEvents()
 shot(win, "15_review_new_session.png")
+ctl.emit_change("sessions")
+
+# 旧会话补建对局（MatchManagerDialog 逻辑，无对局旧会话）
+from gamepulse.core.database import Database as _Db  # noqa: F401
+from gamepulse.ui.dialogs import MatchManagerDialog  # noqa: E402
+_old_sid = str(uuid.uuid4())
+_old_start = now - 7200
+ctl.db.create_session(_old_sid, game_profile_id=pid, game_name="旧会话游戏", game_mode="旧模式",
+                      start_time_utc=iso_utc(_old_start), start_time_local=iso_local(_old_start),
+                      start_epoch=_old_start, end_epoch=_old_start + 60, status="completed",
+                      duration_ms=60000)
+_old_rows = []
+for _i in range(60):
+    _e = _old_start + _i
+    _old_rows.append((_old_sid, "gaming", iso_utc(_e), iso_local(_e), _e, _i * 1000,
+                      90 + (_i % 10), "{}", "valid", 0.0))
+ctl.db.insert_samples(_old_rows)
+ctl.db.insert_event({
+    "id": str(uuid.uuid4()), "session_id": _old_sid, "event_type_id": ets[0]["id"],
+    "event_name_snapshot": "旧事件", "color_snapshot": ets[0]["color"],
+    "timestamp_utc": iso_utc(_old_start + 20), "timestamp_epoch": _old_start + 20,
+    "elapsed_ms": 20000, "phase": "gaming", "heart_rate": 95, "sound_played": 0,
+    "sound_play_timestamp": None, "sound_play_mono": None, "notes": "", "source": "hotkey",
+    "created_at": iso_utc(_old_start + 20)})
+_dlg = MatchManagerDialog(win, ctl, _old_sid)
+assert _dlg.table.rowCount() == 0
+_dlg.start_edit.setText("00:10")
+_dlg.end_edit.setText("00:40")
+_dlg.note_edit.setText("补建对局")
+_dlg._add_match()
+app.processEvents()
+assert _dlg.changed and _dlg.table.rowCount() == 1, _dlg.table.rowCount()
+_om = ctl.db.list_matches_asc(_old_sid)
+assert len(_om) == 1 and _om[0]["note"] == "补建对局"
+_oev = ctl.db.list_events(_old_sid)[0]
+assert _oev["match_id"] == _om[0]["id"], _oev["match_id"]
+_dlg.close()
+print("old session backfill match ok")
 ctl.emit_change("sessions")
 
 # 关闭

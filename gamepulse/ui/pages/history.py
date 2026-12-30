@@ -10,8 +10,9 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QHBoxL
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ... import paths
-from ...core import exporter
+from ...core import exporter, stats as stats_mod
 from .. import theme
+from ..dialogs import MatchManagerDialog
 from ..widgets import fmt_duration, fmt_num, make_button
 
 
@@ -27,7 +28,7 @@ class HistoryPage(QWidget):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(24, 20, 24, 18)
         lay.setSpacing(12)
-        title = QLabel("历史记录")
+        title = QLabel("历史记录 · 记录会话")
         title.setObjectName("pageTitle")
         lay.addWidget(title)
 
@@ -55,7 +56,7 @@ class HistoryPage(QWidget):
 
         self.table = QTableWidget(0, 12)
         self.table.setHorizontalHeaderLabels(
-            ["开始时间", "游戏", "模式", "有效时长", "平均", "最高", "最低", "有效点", "事件",
+            ["开始时间", "游戏", "总记录时长", "平均", "最高", "最低", "有效点", "对局", "事件",
              "缺失", "完整性", "状态"])
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
@@ -69,8 +70,11 @@ class HistoryPage(QWidget):
         lay.addWidget(self.table, 1)
 
         bottom = QHBoxLayout()
-        b_open = make_button("打开复盘", "primary")
+        b_open = make_button("打开会话复盘", "primary")
         b_open.clicked.connect(self._open_review)
+        b_manage = make_button("管理对局")
+        b_manage.clicked.connect(self._manage_matches)
+        bottom.addWidget(b_manage)
         b_csv = make_button("导出原始心率 CSV")
         b_csv.clicked.connect(lambda: self._export("csv"))
         b_json = make_button("导出完整 JSON")
@@ -105,6 +109,7 @@ class HistoryPage(QWidget):
         game_filter = self.game_combo.currentData() or ""
         sessions = self.app.db.list_sessions(search=self.search_edit.text().strip(), game_name=game_filter)
         self._sessions = sessions
+        match_counts = self.app.db.count_matches_by_session()
         self.table.setRowCount(len(sessions))
         for r, s in enumerate(sessions):
             start = s.get("start_time_local") or ""
@@ -112,11 +117,12 @@ class HistoryPage(QWidget):
                 start = datetime.fromisoformat(start).strftime("%Y-%m-%d %H:%M")
             except Exception:  # noqa: BLE001
                 pass
+            total_ms = stats_mod.session_record_duration_ms(s)
             vals = [
-                start, s.get("game_name") or "--", s.get("game_mode") or "--",
-                fmt_duration(s.get("duration_ms") or 0),
+                start, s.get("game_name") or "--", fmt_duration(total_ms),
                 fmt_num(s.get("average_bpm")), fmt_num(s.get("max_bpm"), 0), fmt_num(s.get("min_bpm"), 0),
-                str(s.get("valid_points") or 0), str(s.get("event_count") or 0),
+                str(s.get("valid_points") or 0), str(match_counts.get(s["id"], 0)),
+                str(s.get("event_count") or 0),
                 f"{float(s.get('missing_ratio') or 0) * 100:.0f}%",
                 theme.INTEGRITY_LABEL.get(s.get("integrity_status"), s.get("integrity_status") or "--"),
                 theme.SESSION_STATUS_LABEL.get(s.get("status"), s.get("status") or "--"),
@@ -124,7 +130,7 @@ class HistoryPage(QWidget):
             for c, v in enumerate(vals):
                 it = QTableWidgetItem(str(v))
                 it.setData(Qt.ItemDataRole.UserRole, s["id"])
-                if c != 0 and c != 1 and c != 2:
+                if c not in (0, 1):
                     it.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                 if c == 10:
                     # 正常=中性灰，异常才高亮
@@ -132,7 +138,7 @@ class HistoryPage(QWidget):
                              "interrupted": theme.RED}.get(s.get("integrity_status"), theme.TEXT)
                     it.setForeground(QColor(color))
                 self.table.setItem(r, c, it)
-        self.count_label.setText(f"共 {len(sessions)} 场会话")
+        self.count_label.setText(f"共 {len(sessions)} 个记录会话")
 
     def _selected_ids(self) -> list[str]:
         ids = []
@@ -145,9 +151,20 @@ class HistoryPage(QWidget):
     def _open_review(self) -> None:
         ids = self._selected_ids()
         if not ids:
-            QMessageBox.information(self, "提示", "请先选择一场会话")
+            QMessageBox.information(self, "提示", "请先选择一个记录会话")
             return
         self.app.open_review(ids[0])
+
+    def _manage_matches(self) -> None:
+        ids = self._selected_ids()
+        if len(ids) != 1:
+            QMessageBox.information(self, "提示", "请选择一个记录会话后再管理对局")
+            return
+        dlg = MatchManagerDialog(self, self.app, ids[0])
+        dlg.exec()
+        if dlg.changed:
+            self.app.emit_change("sessions")
+            self.refresh()
 
     def _export(self, kind: str) -> None:
         ids = self._selected_ids()
@@ -217,7 +234,8 @@ class HistoryPage(QWidget):
             if not ids:
                 return
         r = QMessageBox.question(self, "确认删除",
-                                 f"确定删除选中的 {len(ids)} 条会话及其全部采样与事件吗？此操作不可恢复。",
+                                 f"确定删除选中的 {len(ids)} 条记录会话吗？\n"
+                                 f"所属对局、全部心率采样、事件、阶段与同步锚点将一并删除，此操作不可恢复。",
                                  QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                                  QMessageBox.StandardButton.No)
         if r != QMessageBox.StandardButton.Yes:

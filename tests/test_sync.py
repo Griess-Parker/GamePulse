@@ -51,17 +51,22 @@ class DatabaseAnchorTests(unittest.TestCase):
         db.execute("UPDATE schema_meta SET value='1' WHERE key='schema_version'")
         db.close()
 
-        db2 = Database(self.path)
+        db2 = Database(self.path, backup_dir=Path(self.tmp) / "backups")
         try:
             with db2.reading() as c:
                 ver = c.execute("SELECT value FROM schema_meta WHERE key='schema_version'").fetchone()[0]
                 n_samples = c.execute("SELECT COUNT(*) FROM heart_rate_samples").fetchone()[0]
                 tbl = c.execute(
                     "SELECT name FROM sqlite_master WHERE type='table' AND name='sync_anchors'").fetchone()
-            self.assertEqual(str(ver), "2")
+                mtbl = c.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name='matches'").fetchone()
+            self.assertEqual(str(ver), "3")
             self.assertEqual(n_samples, 1)
             self.assertIsNotNone(tbl)
+            self.assertIsNotNone(mtbl)
             self.assertEqual(len(db2.get_samples("s1")), 1)
+            self.assertIsNotNone(db2.last_migration_backup)
+            self.assertTrue(Path(db2.last_migration_backup).exists())
         finally:
             db2.close()
 
@@ -135,6 +140,9 @@ class EngineAnchorTests(unittest.TestCase):
                                         recovery_seconds=0)
         self.assertTrue(res.get("ok"))
         sid = res["session_id"]
+        mr = self.engine.start_match()
+        self.assertTrue(mr.get("ok"), mr)
+        match_id = mr["match"]["id"]
         time.sleep(0.05)
         mono1 = time.monotonic_ns()
         utc1 = time.time()
@@ -147,6 +155,7 @@ class EngineAnchorTests(unittest.TestCase):
         self.assertAlmostEqual(a1["wall_clock_epoch"], utc1, places=6)
         self.assertGreaterEqual(a1["session_elapsed_ms"], 0)
         self.assertEqual(a1["used_for_sync"], 0)
+        self.assertEqual(a1["match_id"], match_id)
 
         self.assertTrue(self.engine.pause().get("ok"))
         mono2 = time.monotonic_ns()
@@ -155,6 +164,7 @@ class EngineAnchorTests(unittest.TestCase):
         rows = self.db.list_sync_anchors(sid)
         self.assertEqual(rows[1]["anchor_no"], 2)
         self.assertEqual(rows[1]["phase"], "paused")
+        self.assertEqual(rows[1]["match_id"], match_id)
         self.assertGreaterEqual(rows[1]["session_elapsed_ms"], a1["session_elapsed_ms"])
         self.assertEqual(rows[1]["monotonic_ns"], mono2)
         snap = self.engine.snapshot()
@@ -167,19 +177,17 @@ class EngineAnchorTests(unittest.TestCase):
         self.assertIn(snap.recent_anchors[1]["source"], ("hotkey", "manual"))
         self.assertEqual(len(self.db.get_samples(sid)), 0)  # 未伪造采样数据
 
-    def test_anchor_in_baseline_negative_timeline(self):
+    def test_anchor_requires_active_match_in_baseline(self):
         prof = self.db.get_default_profile()
         res = self.engine.start_session(prof, [], game_mode="基线", baseline_seconds=180,
                                         recovery_seconds=0)
         self.assertTrue(res.get("ok"))
         sid = res["session_id"]
         time.sleep(0.03)
+        self.assertFalse(self.engine.start_match().get("ok"))
         self.engine.post_anchor_request(time.monotonic_ns(), time.time())
-        self.assertTrue(wait_until(lambda: len(self.db.list_sync_anchors(sid)) == 1))
-        a = self.db.list_sync_anchors(sid)[0]
-        self.assertEqual(a["phase"], "baseline")
-        self.assertLess(a["session_elapsed_ms"], 0)
-        self.assertGreater(a["session_elapsed_ms"], -180000)
+        self.assertTrue(wait_until(lambda: "没有进行中的对局" in self.engine.snapshot().message))
+        self.assertEqual(len(self.db.list_sync_anchors(sid)), 0)
 
 
 class PlaybackTests(unittest.TestCase):
@@ -423,10 +431,16 @@ class PlaybackTests(unittest.TestCase):
 class AnchorSoundConfigTests(unittest.TestCase):
     def test_default_anchor_sound_and_config(self):
         from gamepulse.core.audio import DEFAULT_SOUND_FILES, build_default_sounds
-        self.assertIn("anchor.wav", DEFAULT_SOUND_FILES)
+        for name in ("anchor.wav", "match_start.wav", "match_end.wav"):
+            self.assertIn(name, DEFAULT_SOUND_FILES)
         sounds = build_default_sounds()
-        self.assertIn("anchor.wav", sounds)
-        self.assertGreater(len(sounds["anchor.wav"]), 100)
+        for name in ("anchor.wav", "match_start.wav", "match_end.wav"):
+            self.assertIn(name, sounds)
+            self.assertGreater(len(sounds[name]), 100)
+        # 开始/结束音效必须能明显区分（时长与波形不同）
+        self.assertNotEqual(len(sounds["match_start.wav"]), len(sounds["match_end.wav"]))
+        self.assertNotEqual(sounds["match_start.wav"][:200].tolist(),
+                            sounds["match_end.wav"][:200].tolist())
         tmp = tempfile.mkdtemp(prefix="gp_sync_cfg_", dir=_TMP_ROOT)
         cfg = ConfigStore(Path(tmp) / "config.json")
         self.assertEqual(cfg.data.sync_anchor_hotkey, "f11")

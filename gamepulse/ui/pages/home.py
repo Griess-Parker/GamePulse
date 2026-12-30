@@ -9,10 +9,10 @@ from PySide6.QtWidgets import (QComboBox, QGridLayout, QHBoxLayout, QLabel, QLin
                                QListWidget, QListWidgetItem, QMessageBox, QProgressBar,
                                QPushButton, QVBoxLayout, QWidget)
 
-from ...core.engine import PHASE_IDLE, fire_event
+from ...core.engine import PHASE_IDLE, fire_bound_event, fire_event
 from ...core.hotkeys import normalize_hotkey
 from .. import theme
-from ..dialogs import EndSessionDialog, StartSessionDialog
+from ..dialogs import EndSessionDialog, StartSessionDialog, end_session_with_prompt
 from ..widgets import Card, LiveSpark, Pill, fmt_duration, make_button
 
 
@@ -148,6 +148,18 @@ class HomePage(QWidget):
         self.btn_skip.clicked.connect(self._skip_baseline)
         self.btn_finish_rec.clicked.connect(self._finish_recovery)
         sess_card.vbox.addLayout(btns)
+        match_row = QHBoxLayout()
+        match_row.setSpacing(8)
+        self.match_label = QLabel("当前对局：--")
+        self.match_label.setObjectName("muted")
+        match_row.addWidget(self.match_label, 1)
+        self.btn_match_start = make_button("开始对局", tip="标记一场独立对局的开始（仅游戏记录中可用）")
+        self.btn_match_start.clicked.connect(self._start_match)
+        match_row.addWidget(self.btn_match_start)
+        self.btn_match_end = make_button("结束对局", tip="标记当前对局的结束（仅游戏记录中可用）")
+        self.btn_match_end.clicked.connect(self._end_match)
+        match_row.addWidget(self.btn_match_end)
+        sess_card.vbox.addLayout(match_row)
         self.msg_label = QLabel("")
         self.msg_label.setObjectName("muted")
         self.msg_label.setWordWrap(True)
@@ -355,10 +367,19 @@ class HomePage(QWidget):
         self._anchor_button = ab
 
     def _manual_event(self, et: dict) -> None:
+        if (et.get("bind_function") or "") in ("match_start", "match_end"):
+            fire_bound_event(self.app.engine, self.app.audio, et, "manual")
+            return
         if self.app.engine.snapshot().phase != "gaming":
             self.msg_label.setText("只有游戏记录阶段才能标记事件（赛前基线与恢复期不记录事件）")
             return
         fire_event(self.app.engine, self.app.audio, et, "manual")
+
+    def _start_match(self) -> None:
+        self.app.engine.start_match()
+
+    def _end_match(self) -> None:
+        self.app.engine.end_match()
 
     def _manual_anchor(self) -> None:
         self.app.request_anchor(source="manual")
@@ -424,9 +445,8 @@ class HomePage(QWidget):
         if dlg.exec() != dlg.DialogCode.Accepted:
             return
         enter_rec, sec = dlg.values()
-        res = self.app.engine.end_session(enter_rec, sec)
-        if not res.get("ok"):
-            QMessageBox.warning(self, "无法结束", res.get("error", ""))
+        res = end_session_with_prompt(self.app, self, enter_rec, sec)
+        if not res or not res.get("ok"):
             return
         if res.get("phase") == "idle":
             self._after_finalized(res)
@@ -531,6 +551,22 @@ class HomePage(QWidget):
         self.btn_end.setEnabled(phase in ("gaming", "paused"))
         self.btn_skip.setEnabled(phase == "baseline")
         self.btn_finish_rec.setEnabled(phase == "recovery")
+        active_match = st.active_match
+        if active_match:
+            suffix = "（已暂停）" if phase == "paused" else ""
+            self.match_label.setText(
+                f"对局 #{active_match.get('match_no')} 进行中{suffix} · "
+                f"{fmt_duration(st.active_match_elapsed_ms)}")
+            self.match_label.setStyleSheet(f"color: {theme.ACCENT}; font-weight: 600;")
+        elif phase == "gaming":
+            self.match_label.setText("当前对局：未开始")
+            self.match_label.setStyleSheet("")
+        else:
+            self.match_label.setText("当前对局：--")
+            self.match_label.setStyleSheet("")
+        self.match_label.setObjectName("muted" if not active_match else "")
+        self.btn_match_start.setEnabled(phase == "gaming")
+        self.btn_match_end.setEnabled(phase == "gaming" and bool(active_match))
         if st.message and st.message != self.msg_label.text():
             self.msg_label.setText(st.message)
 

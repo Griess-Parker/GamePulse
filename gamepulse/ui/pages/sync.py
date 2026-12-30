@@ -51,6 +51,24 @@ def _fmt_play_time(ms) -> str:
     return f"{sign}{h}:{m:02d}:{s:02d}" if h else f"{sign}{m:02d}:{s:02d}"
 
 
+def _fmt_clock(epoch) -> str:
+    try:
+        return datetime.fromtimestamp(float(epoch)).strftime("%H:%M:%S")
+    except Exception:  # noqa: BLE001
+        return "--"
+
+
+def _match_duration_ms(match: dict) -> int:
+    try:
+        start = float(match.get("start_epoch") or 0)
+        end = match.get("end_epoch")
+        if end is not None and start:
+            return max(0, int(round((float(end) - start) * 1000)))
+    except Exception:  # noqa: BLE001
+        pass
+    return 0
+
+
 _PHASE_SHORT = {"baseline": "赛前基线", "gaming": "游戏中", "paused": "已暂停", "recovery": "赛后恢复"}
 
 _STATE_TONES = {
@@ -68,7 +86,7 @@ class SyncPage(QWidget):
         self.app = app
         self._sessions: list[dict] = []
         self._anchors: list[dict] = []
-        self._current_sid = ""
+        self._current_mid = ""
         self._selected_anchor_id: str | None = None
         self._loading = False
         self._prev_pb_state = ""
@@ -109,14 +127,14 @@ class SyncPage(QWidget):
         lay.addWidget(self.hint_label)
 
         bar = QHBoxLayout()
-        bar.addWidget(QLabel("历史会话"))
-        self.session_combo = QComboBox()
-        self.session_combo.setMinimumWidth(360)
-        self.session_combo.currentIndexChanged.connect(self._on_session_changed)
-        bar.addWidget(self.session_combo, 1)
-        self.btn_refresh_sessions = make_button("刷新会话")
-        self.btn_refresh_sessions.clicked.connect(lambda: self.refresh_sessions(force=True))
-        bar.addWidget(self.btn_refresh_sessions)
+        bar.addWidget(QLabel("历史对局"))
+        self.match_combo = QComboBox()
+        self.match_combo.setMinimumWidth(360)
+        self.match_combo.currentIndexChanged.connect(self._on_match_changed)
+        bar.addWidget(self.match_combo, 1)
+        self.btn_refresh_matches = make_button("刷新对局")
+        self.btn_refresh_matches.clicked.connect(lambda: self.refresh_matches(force=True))
+        bar.addWidget(self.btn_refresh_matches)
         lay.addLayout(bar)
 
         body = QHBoxLayout()
@@ -383,6 +401,9 @@ class SyncPage(QWidget):
         self.key_status.setStyleSheet(f"color: {color};" if color else "")
         self.key_status.setVisible(bool(text))
 
+    def has_unsaved_changes(self) -> bool:
+        return bool(self._key_dirty)
+
     def _update_key_dirty_ui(self) -> None:
         self.btn_save_keys.setEnabled(bool(self._key_dirty and not self._capturing))
         self.btn_revert_keys.setEnabled(bool(self._key_dirty and not self._capturing))
@@ -594,11 +615,11 @@ class SyncPage(QWidget):
         anchor_hk = normalize_hotkey(c.sync_anchor_hotkey or "f11").upper() or "F11"
         cal_hk = normalize_hotkey(c.sync_calibrate_hotkey or "ctrl+f11").upper() or "CTRL+F11"
         self.hint_label.setText(
-            f"记录阶段按 {anchor_hk} 创建锚点（仅旁听按键，不拦截 Steam 的 {anchor_hk} 标记，"
+            f"对局进行中按 {anchor_hk} 创建该对局锚点（仅旁听按键，不拦截 Steam 标记，"
             f"Steam 标记请以 Steam 界面为准）；回放校准快捷键 {cal_hk}。")
         self.btn_calibrate.setToolTip(
             f"快捷键 {cal_hk}；请先在 Steam 定位到对应标记并暂停录像")
-        self.anchor_empty.setText(f"该会话还没有锚点：记录阶段按 {anchor_hk} 创建。")
+        self.anchor_empty.setText(f"该对局还没有锚点：对局进行中按 {anchor_hk} 创建。")
         self.hint_label.setToolTip(
             "若 GamePulse 已创建锚点但 Steam 时间轴上没有标记，请检查：\n"
             "· Steam 设置 → 游戏录制 中时间轴快捷键仍为 F11，且录制/叠加层已开启；\n"
@@ -613,61 +634,74 @@ class SyncPage(QWidget):
             self._load_key_settings()
         self._refresh_hotkey_texts()
         self._sync_overlay_btn()
-        self.refresh_sessions(keep=True)
+        self.refresh_matches(keep=True)
 
-    def refresh_sessions(self, keep: bool = True, force: bool = False) -> None:
+    def refresh_matches(self, keep: bool = True, force: bool = False) -> None:
         try:
-            rows = self.app.db.list_sessions()
+            sessions = [s for s in self.app.db.list_sessions()
+                        if s.get("status") in ("completed", "interrupted")]
         except Exception:  # noqa: BLE001
-            rows = []
-        sessions = [s for s in rows if s.get("status") in ("completed", "interrupted")]
+            sessions = []
+        matches: list[tuple[dict, dict]] = []
+        for s in sessions:
+            try:
+                for m in self.app.db.list_matches_asc(s["id"]):
+                    matches.append((s, m))
+            except Exception:  # noqa: BLE001
+                continue
         self._sessions = sessions
-        prev = self.session_combo.currentData() if keep else None
+        self._match_rows = matches
+        prev = self.match_combo.currentData() if keep else None
         self._loading = True
-        self.session_combo.blockSignals(True)
-        self.session_combo.clear()
-        if not sessions:
-            self.session_combo.addItem("暂无可回放的历史会话", None)
+        self.match_combo.blockSignals(True)
+        self.match_combo.clear()
+        if not matches:
+            self.match_combo.addItem("暂无可回放的对局（可在单场复盘 → 管理对局中补建）", None)
         else:
-            for s in sessions:
+            for s, m in matches:
                 t = (s.get("start_time_local") or "")[:16].replace("T", " ")
-                label = f"{t} · {s.get('game_name') or '未命名'} · {fmt_duration(s.get('duration_ms') or 0)}"
-                if s.get("status") == "interrupted":
-                    label += " · 异常中断"
-                self.session_combo.addItem(label, s["id"])
-            idx = self.session_combo.findData(prev) if prev else -1
+                st_txt = _fmt_clock(m.get("start_epoch"))
+                en_txt = _fmt_clock(m.get("end_epoch")) if m.get("end_epoch") else "进行中"
+                label = (f"{t} · {m.get('game_name') or s.get('game_name') or '未命名'} · "
+                         f"对局 #{m.get('match_no')} · {st_txt}-{en_txt} · "
+                         f"{fmt_duration(_match_duration_ms(m))}")
+                self.match_combo.addItem(label, m["id"])
+            idx = self.match_combo.findData(prev) if prev else -1
             if idx < 0:
-                idx = self.session_combo.findData(self._current_sid)
-            self.session_combo.setCurrentIndex(idx if idx >= 0 else 0)
-        self.session_combo.blockSignals(False)
+                idx = self.match_combo.findData(self._current_mid)
+            self.match_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self.match_combo.blockSignals(False)
         self._loading = False
-        sid = self.session_combo.currentData() or ""
-        if sid != self._current_sid:
-            self._load_session(sid)
-        elif force or not sid:
+        mid = self.match_combo.currentData() or ""
+        if mid != self._current_mid:
+            self._load_match(mid)
+        elif force or not mid:
             self._reload_anchors()
 
     def _on_sessions_signal(self) -> None:
         if self.isVisible():
-            self.refresh_sessions(keep=True)
+            self.refresh_matches(keep=True)
 
-    def _load_session(self, sid: str) -> None:
-        self._current_sid = sid or ""
+    def _load_match(self, mid: str) -> None:
+        self._current_mid = mid or ""
         self._selected_anchor_id = None
-        self.app.playback.set_session(self._current_sid)
+        if self._current_mid:
+            self.app.playback.set_match(self._current_mid)
+        else:
+            self.app.playback.set_session("")
         self._reload_anchors()
 
-    def _on_session_changed(self, _index: int) -> None:
+    def _on_match_changed(self, _index: int) -> None:
         if self._loading:
             return
-        sid = self.session_combo.currentData() or ""
-        if sid != self._current_sid:
-            self._load_session(sid)
+        mid = self.match_combo.currentData() or ""
+        if mid != self._current_mid:
+            self._load_match(mid)
 
     # ---------------- 锚点列表 ----------------
     def _reload_anchors(self) -> None:
         try:
-            rows = self.app.db.list_sync_anchors(self._current_sid) if self._current_sid else []
+            rows = self.app.db.list_sync_anchors_for_match(self._current_mid) if self._current_mid else []
         except Exception:  # noqa: BLE001
             rows = []
         self._anchors = rows

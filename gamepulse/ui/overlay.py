@@ -53,6 +53,9 @@ class HeartRateOverlay(QWidget):
         self._opacity = 0.85
         self._fmt = "❤ {bpm}"
         self._show_extra = True
+        self._extra_mode = "text"
+        self._baseline_rem_ms = 0
+        self._recovery_rem_ms = 0
         self._content_size = (200, 84)
         flags = Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint | \
             Qt.WindowType.Tool | Qt.WindowType.WindowDoesNotAcceptFocus
@@ -91,6 +94,7 @@ class HeartRateOverlay(QWidget):
         self._opacity = max(0.2, min(1.0, float(c.overlay_opacity)))
         self._fmt = c.overlay_format or "❤ {bpm}"
         self._show_extra = bool(c.overlay_show_extra)
+        self._extra_mode = getattr(c, "overlay_extra_mode", "text") or "text"
         self.set_locked(bool(c.overlay_locked))
         self._reposition_if_needed()
         self._resize_to_content()
@@ -158,6 +162,8 @@ class HeartRateOverlay(QWidget):
             missing_reason = pb.missing_reason if pb.missing else ""
             if pb.countdown_remaining_ms > 0:
                 countdown_left = (pb.countdown_remaining_ms + 999) // 1000
+            baseline_rem_ms = 0
+            recovery_rem_ms = 0
         else:
             source = "live"
             st = self.app.engine.snapshot()
@@ -166,6 +172,8 @@ class HeartRateOverlay(QWidget):
             elapsed = st.elapsed_ms
             game = st.game_name
             missing_reason = ""
+            baseline_rem_ms = int(st.baseline_rem_ms or 0)
+            recovery_rem_ms = int(st.recovery_rem_ms or 0)
         self._source = source
         self._bpm = bpm
         self._phase = phase
@@ -173,6 +181,8 @@ class HeartRateOverlay(QWidget):
         self._game = game
         self._missing_reason = missing_reason
         self._countdown_left = countdown_left
+        self._baseline_rem_ms = baseline_rem_ms
+        self._recovery_rem_ms = recovery_rem_ms
         if countdown_left > 0:
             new_main = str(countdown_left)
         else:
@@ -192,9 +202,32 @@ class HeartRateOverlay(QWidget):
         text = text.replace("{game}", game or "")
         return text
 
+    def _extra_icon_text(self) -> str:
+        """简化图标模式：只显示图标 + 时间；赛前/赛后显示倒计时。"""
+        if self._source == "replay":
+            if self._countdown_left > 0:
+                return f"⏳ {self._countdown_left}"
+            phase = self._phase or ""
+            icon = "⏸" if "已暂停" in phase else ("■" if "失效" in phase else "▶")
+            text = f"{icon} {_fmt_time(self._elapsed_ms)}"
+            if self._bpm is None:
+                text += " · 数据缺失"
+            return text
+        if self._phase == "baseline":
+            return f"⏳ {_fmt_time(self._baseline_rem_ms)}"
+        if self._phase == "gaming":
+            return f"▶ {_fmt_time(self._elapsed_ms)}"
+        if self._phase == "paused":
+            return f"⏸ {_fmt_time(self._elapsed_ms)}"
+        if self._phase == "recovery":
+            return f"⏳ {_fmt_time(self._recovery_rem_ms)}"
+        return ""
+
     def _extra_text(self) -> str:
         if not self._show_extra:
             return ""
+        if self._extra_mode == "icon":
+            return self._extra_icon_text()
         if self._source == "replay":
             if self._countdown_left > 0:
                 return "回放倒计时 · 准备播放录像"

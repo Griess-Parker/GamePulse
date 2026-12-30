@@ -11,7 +11,7 @@ from . import paths
 from .core.audio import AudioEngine, ensure_default_sounds
 from .core.config import ConfigStore
 from .core.database import Database
-from .core.engine import RecordEngine, fire_event
+from .core.engine import RecordEngine, fire_bound_event, fire_event
 from .core.hotkeys import HotkeyManager
 from .core.playback import PlaybackController
 from .core.source_manager import SourceManager, SOURCE_BLE, SOURCE_WS, SOURCE_AUTO
@@ -121,7 +121,10 @@ class AppController:
         return self.hotkeys.register_all(ets, specials)
 
     def _on_hotkey(self, et: dict) -> None:
-        fire_event(self.engine, self.audio, et, "hotkey")
+        if (et.get("bind_function") or "") in ("match_start", "match_end"):
+            fire_bound_event(self.engine, self.audio, et, "hotkey")
+        else:
+            fire_event(self.engine, self.audio, et, "hotkey")
 
     def _on_special_hotkey(self, name: str, mono_ns: int, utc: float) -> None:
         """键盘钩子线程回调：保持极简，不做界面操作。"""

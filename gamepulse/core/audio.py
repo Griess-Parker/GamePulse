@@ -25,7 +25,7 @@ from .. import paths
 log = logging.getLogger(__name__)
 
 STREAM_SR = 48000
-DEFAULT_SOUND_FILES = ("kill.wav", "death.wav", "highlight.wav", "danger.wav", "mark.wav", "anchor.wav")
+DEFAULT_SOUND_FILES = ("kill.wav", "death.wav", "highlight.wav", "danger.wav", "mark.wav", "anchor.wav", "match_start.wav", "match_end.wav")
 
 
 # ---------------------------------------------------------------- 默认音效
@@ -64,6 +64,15 @@ def build_default_sounds() -> dict[str, np.ndarray]:
         # 录像同步锚点：双音提示（与普通事件音效区分）
         "anchor.wav": np.concatenate([_tone(880.0, 0.06, 0.55), _silence(0.02),
                                       _tone(1318.5, 0.12, 0.6, decay=5.0)]),
+        # 对局开始：上行明亮四连音（C5-E5-A5-E6），一耳朵可辨“开始”
+        "match_start.wav": np.concatenate([
+            _tone(523.25, 0.06, 0.55), _silence(0.015), _tone(659.25, 0.06, 0.6),
+            _silence(0.015), _tone(880.0, 0.07, 0.65), _silence(0.015),
+            _tone(1318.5, 0.16, 0.65, decay=4.5)]),
+        # 对局结束：下行收尾长音（C6-G5-C5→G4），低沉收束，与开始音明显区分
+        "match_end.wav": np.concatenate([
+            _tone(1046.5, 0.07, 0.6), _silence(0.02), _tone(783.99, 0.08, 0.6),
+            _silence(0.02), _tone(523.25, 0.26, 0.65, decay=3.0, sweep_to=392.0)]),
     }
 
 

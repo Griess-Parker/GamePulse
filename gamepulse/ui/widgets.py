@@ -274,6 +274,9 @@ class HeartRateChart(QWidget):
             phases = [("recovery", 0.0)]
         elif mode == "gaming_recovery":
             phases = [("gaming", 0.0), ("recovery", dur_g)]
+        elif mode == "baseline_recovery":
+            # 赛前与赛后合并：基线位于 0 时刻左侧，恢复期从 0 开始
+            phases = [("baseline", -base_dur), ("recovery", 0.0)]
         else:
             phases = [("gaming", 0.0)]
 
@@ -343,6 +346,12 @@ class HeartRateChart(QWidget):
             self._add_region(0.0, base_dur, QColor(179, 136, 255, 16))
         if mode == "recovery" and by_phase.get("recovery"):
             self._add_region(0.0, max(rec_dur, 1.0), QColor(63, 182, 255, 16))
+        if mode == "baseline_recovery":
+            if by_phase.get("baseline"):
+                self._add_region(-base_dur, 0.0, QColor(179, 136, 255, 16))
+            if by_phase.get("recovery"):
+                self._add_phase_line(0.0, "赛后恢复开始", theme.ACCENT)
+                self._add_region(0.0, max(rec_dur, 1.0), QColor(63, 182, 255, 16))
         for a, b in gap_regions:
             self._add_region(a, b, QColor(140, 140, 140, 55))
 
@@ -484,6 +493,8 @@ class HeartRateChart(QWidget):
         self.hover_label.setVisible(True)
 
     def _phase_for_x(self, x: float) -> str:
+        if self._mode == "baseline_recovery":
+            return "baseline" if x < 0 else "recovery"
         if self._mode == "all":
             if x < 0:
                 return "baseline"
@@ -504,6 +515,8 @@ class HeartRateChart(QWidget):
         return self._mode
 
     def _phase_offset(self, phase: str) -> float:
+        if self._mode == "baseline_recovery":
+            return self._phase_offsets.get(phase, (0.0, 0.0))[0]
         if self._mode == "all":
             return {"baseline": 0.0, "gaming": 0.0, "recovery": self._phase_offsets.get("recovery", (0, 0))[0]}.get(phase, 0.0)
         if self._mode == "gaming_recovery":

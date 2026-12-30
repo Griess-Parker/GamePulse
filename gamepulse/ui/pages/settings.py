@@ -16,7 +16,7 @@ from ... import paths
 from ...core.ble_client import BleClient
 from ..widgets import Card, make_button
 
-APP_VERSION = "1.2-beta"
+APP_VERSION = "1.3-beta"
 
 
 class SettingsPage(QWidget):
@@ -169,10 +169,17 @@ class SettingsPage(QWidget):
         self.overlay_fmt_edit = QLineEdit()
         self.overlay_fmt_edit.setPlaceholderText("❤ {bpm}")
         fmt_row.addWidget(self.overlay_fmt_edit, 1)
-        self.overlay_extra_cb = QCheckBox("第二行显示阶段/计时/游戏名")
+        self.overlay_extra_cb = QCheckBox("显示第二行状态")
         fmt_row.addWidget(self.overlay_extra_cb)
+        self.overlay_extra_mode_combo = QComboBox()
+        self.overlay_extra_mode_combo.addItem("文字说明", "text")
+        self.overlay_extra_mode_combo.addItem("简化图标", "icon")
+        self.overlay_extra_mode_combo.setToolTip(
+            "文字说明：阶段 · 时间 · 游戏名\n简化图标：仅显示图标与时间（赛前/赛后显示倒计时）")
+        fmt_row.addWidget(self.overlay_extra_mode_combo)
         oform.addRow("显示格式", fmt_row)
-        fmt_hint = QLabel("修改后实时预览并自动保存；占位符：{bpm} {phase} {time} {game}；未锁定时可拖动位置。")
+        fmt_hint = QLabel("修改后实时预览并自动保存；占位符：{bpm} {phase} {time} {game}；"
+                          "第二行状态可关闭或切换为简化图标（仅图标+时间）；未锁定时可拖动位置。")
         fmt_hint.setObjectName("muted")
         fmt_hint.setWordWrap(True)
         oform.addRow("", fmt_hint)
@@ -181,7 +188,8 @@ class SettingsPage(QWidget):
         self.overlay_opacity_slider.valueChanged.connect(self._overlay_schedule_live)
         self.overlay_color_edit.editingFinished.connect(self._overlay_schedule_live)
         self.overlay_fmt_edit.editingFinished.connect(self._overlay_schedule_live)
-        self.overlay_extra_cb.toggled.connect(self._overlay_schedule_live)
+        self.overlay_extra_cb.toggled.connect(self._on_overlay_extra_changed)
+        self.overlay_extra_mode_combo.currentIndexChanged.connect(self._overlay_schedule_live)
         ov_card.vbox.addLayout(oform)
         ov_btns = QHBoxLayout()
         b_ov_reset = make_button("重置悬浮窗位置")
@@ -290,7 +298,7 @@ class SettingsPage(QWidget):
         b_ref.clicked.connect(self._reload_logs)
         lr.addWidget(b_ref)
         lr.addStretch(1)
-        about = QLabel(f"GamePulse v{APP_VERSION} · 本地运行 · 离线优先 · Steam 录像时间轴同步已支持")
+        about = QLabel(f"GamePulse v{APP_VERSION} · 本地运行 · 离线优先 · Steam 录像时间轴同步 · 独立对局管理")
         about.setObjectName("muted")
         lr.addWidget(about)
         log_card.vbox.addLayout(lr)
@@ -371,14 +379,18 @@ class SettingsPage(QWidget):
         c = self.app.cfg.data
         self._overlay_loading = True
         widgets = (self.overlay_enable_cb, self.overlay_lock_cb, self.overlay_extra_cb,
-                   self.overlay_size_spin, self.overlay_opacity_slider,
-                   self.overlay_color_edit, self.overlay_fmt_edit)
+                   self.overlay_extra_mode_combo, self.overlay_size_spin,
+                   self.overlay_opacity_slider, self.overlay_color_edit, self.overlay_fmt_edit)
         for w in widgets:
             w.blockSignals(True)
         try:
             self.overlay_enable_cb.setChecked(bool(c.overlay_enabled))
             self.overlay_lock_cb.setChecked(bool(c.overlay_locked))
             self.overlay_extra_cb.setChecked(bool(c.overlay_show_extra))
+            mode = getattr(c, "overlay_extra_mode", "text") or "text"
+            mi = self.overlay_extra_mode_combo.findData(mode)
+            self.overlay_extra_mode_combo.setCurrentIndex(mi if mi >= 0 else 0)
+            self.overlay_extra_mode_combo.setEnabled(bool(c.overlay_show_extra))
             self.overlay_size_spin.setValue(int(c.overlay_font_size))
             self.overlay_color_edit.setText(c.overlay_color or "#ff5252")
             val = int(round(float(c.overlay_opacity) * 100))
@@ -412,7 +424,12 @@ class SettingsPage(QWidget):
             overlay_opacity=self.overlay_opacity_slider.value() / 100.0,
             overlay_format=fmt,
             overlay_show_extra=self.overlay_extra_cb.isChecked(),
+            overlay_extra_mode=self.overlay_extra_mode_combo.currentData() or "text",
         )
+
+    def _on_overlay_extra_changed(self, checked: bool) -> None:
+        self.overlay_extra_mode_combo.setEnabled(bool(checked))
+        self._overlay_schedule_live()
 
     def _overlay_schedule_live(self, *_args) -> None:
         if self._overlay_loading:

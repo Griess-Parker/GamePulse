@@ -62,7 +62,7 @@ CREATE INDEX IF NOT EXISTS idx_anchors_session ON sync_anchors(session_id, ancho
 
 | 快捷键 | 阶段 | 行为 |
 |---|---|---|
-| `F11`（可在 `data/config.json` 的 `sync_anchor_hotkey` 修改） | 记录阶段 | 当前会话非空闲时创建锚点（基线 / 游戏中 / 暂停 / 恢复均可）；空闲时提示“未开始心率会话，无法创建同步锚点”。 |
+| `F11`（可在 `data/config.json` 的 `sync_anchor_hotkey` 修改） | 对局进行中 | 必须存在进行中的对局（Match），否则提示“当前没有进行中的对局，无法创建同步锚点（请先开始对局）”；锚点归属当前对局，编号在对局内独立递增。 |
 | `Ctrl+F11`（`sync_calibrate_hotkey`） | 回放阶段 | 把当前所选锚点校准为回放零点；避免向 Steam 发送 F11 产生无用标记。 |
 
 > 首页「当前事件」末尾始终显示「时间锚点 [当前快捷键]」按钮（点击等效快捷键，来源记为“手动”）；创建锚点后「最近事件 / 锚点」会追加一条紫色记录。锚点音效默认 `anchor.wav`，仅在会话进行中且非回放模式播放，失败不影响锚点落库。
@@ -78,7 +78,7 @@ CREATE INDEX IF NOT EXISTS idx_anchors_session ON sync_anchors(session_id, ancho
 ## 4. 回放流程与状态
 
 1. Steam 打开游戏录制 → 定位到之前 F11 标记 → **暂停录像**；
-2. GamePulse「录像同步」页选择历史会话 → 选中对应锚点 → 点击「同步到当前回放位置」（或 `Ctrl+F11`）；
+2. GamePulse「录像同步」页选择历史对局 → 选中该对局的锚点 → 点击「同步到当前回放位置」（或 `Ctrl+F11`）；
 3. 点击 GamePulse 的「开始播放」：控制栏的「倒计时」数字框默认 5 秒（可改为 0~60 秒，0 为立即开始）；
    - 倒计时期间悬浮窗用**绿色字体**显示剩余秒数（第二行“回放倒计时 · 准备播放录像”），回放位置冻结在同步点；
    - 倒计时归零时 GamePulse 从同步点开始推进历史心率（起点精确锚定在倒计时结束时刻，不受界面刷新间隔影响）；
@@ -95,7 +95,7 @@ CREATE INDEX IF NOT EXISTS idx_anchors_session ON sync_anchors(session_id, ancho
 ### 与实时采集的关系
 - 回放只接管 GamePulse **当前显示**（悬浮窗 / 录像同步页 / 状态栏）与显示数据源；底层 `RecordEngine`、BLE/WS 数据源继续运行，不会被停止或改写。
 - 回放模式（校准/播放/失效）下按 F11 不创建锚点；开始新的实时会话时会停止回放显示，画面回到实时心率。
-- 正在进行的实时会话不列入“历史会话”下拉列表（仅 completed / interrupted）。
+- 正在进行的记录会话与未结束对局不列入“历史对局”下拉列表（仅已完成/异常中断会话中的对局）；锚点按对局隔离显示。
 
 ## 5. 修改文件清单
 
@@ -107,7 +107,7 @@ CREATE INDEX IF NOT EXISTS idx_anchors_session ON sync_anchors(session_id, ancho
 | `gamepulse/core/playback.py`（新增） | 历史回放控制器：五态状态机、单调时钟推进、微调偏移、缺失判定、采样匹配 |
 | `gamepulse/core/config.py` | 新增 `sync_anchor_hotkey`、`sync_calibrate_hotkey`、`sync_missing_after_ms`、`sync_anchor_sound_enabled`、`sync_anchor_sound_path`、`sync_anchor_volume`、`sync_countdown_seconds` |
 | `gamepulse/app.py` | 实例化回放控制器，接入特殊热键回调（F11 锚点 / Ctrl+F11 校准 / 回放时忽略 F11） |
-| `gamepulse/ui/pages/sync.py`（新增） | 「录像同步」页面：会话选择、锚点列表（删除/备注/已用于同步）、回放控制、微调、五态与缺失显示、悬浮窗开关、「按键设置」卡片（快捷键自定义/重置、音效/试听/音量、保存/撤销） |
+| `gamepulse/ui/pages/sync.py`（新增） | 「录像同步」页面：按对局选择、对局锚点列表（删除/备注/已用于同步）、回放控制、微调、五态与缺失显示、悬浮窗开关、「按键设置」卡片（快捷键自定义/重置、音效/试听/音量、保存/撤销） |
 | `gamepulse/core/audio.py` | 新增内置默认音效 `anchor.wav`（默认音效列表 5→6 个） |
 | `gamepulse/ui/pages/home.py` | 当前事件末尾追加时间锚点按钮；最近事件/锚点合并显示；监听 `profile_active` 修复切换配置不刷新事件；监听 `sync_settings` 更新按钮快捷键 |
 | `gamepulse/ui/overlay.py` | 回放模式接管显示：历史心率、回放阶段、缺失状态；正常实时显示保持原样 |
@@ -119,7 +119,7 @@ CREATE INDEX IF NOT EXISTS idx_anchors_session ON sync_anchors(session_id, ancho
 
 ## 6. 测试结果
 
-- 自动化测试：`Ran 35 tests, OK`（原 24 项 + 新增 11 项）。
+- 自动化测试：全量 `Ran 50 tests, OK`（其中 `tests/test_sync.py` 11 项；其余为记录会话/对局重构新增测试）。
 - UI 冒烟：`SMOKE_OK`（windows 真实字体渲染）；新增截图 `10b_sync_calibrated.png`、`10c_sync_playing.png`、`17_overlay_replay.png`、`18_overlay_countdown.png`；回归覆盖首页切换配置事件刷新、时间锚点按钮与最近记录、按键设置保存/冲突/恢复默认、锚点音效调用、微调数字输入、倒计时期间位置冻结与倒计时结束开始推进。
 - 边沿触发验证：长按 F11 / Ctrl+F11 各只触发 1 次，第二次单按可再次触发；F11 冲突事件被跳过且同步快捷键注册成功。
 - 真实数据库副本迁移：通过（16438 条采样无损）。

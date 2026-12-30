@@ -21,6 +21,7 @@ from .pages.session import SessionPage
 from .pages.settings import APP_VERSION, SettingsPage
 from .pages.sounds import SoundsPage
 from .pages.sync import SyncPage
+from .dialogs import end_session_with_prompt
 from .widgets import fmt_duration
 
 log = logging.getLogger(__name__)
@@ -80,6 +81,7 @@ class MainWindow(QMainWindow):
         self._nav_group = QButtonGroup(self)
         self._nav_group.setExclusive(True)
         self._nav_buttons: dict[str, QPushButton] = {}
+        self._nav_base_labels: dict[str, str] = {}
         for key, label in NAV_ITEMS:
             b = QPushButton(label)
             b.setObjectName("nav")
@@ -88,6 +90,7 @@ class MainWindow(QMainWindow):
             b.clicked.connect(lambda _=False, k=key: self.navigate(k))
             self._nav_group.addButton(b)
             self._nav_buttons[key] = b
+            self._nav_base_labels[key] = label
             sv.addWidget(b)
         sv.addStretch(1)
         root.addWidget(sidebar)
@@ -137,7 +140,7 @@ class MainWindow(QMainWindow):
         elif key == "compare":
             page.reload()
         elif key == "sync":
-            page.refresh_sessions(keep=True)
+            page.refresh_matches(keep=True)
             page._sync_overlay_btn()
         elif key == "home":
             page.reload_events()
@@ -171,7 +174,23 @@ class MainWindow(QMainWindow):
             prof = self.app.db.get_profile(self.app.active_profile_id())
             left += f" · 配置 {prof['game_name'] if prof else '--'}"
         self.status_left.setText(left)
+        self._update_nav_dirty_dots()
         self._update_recovery_reminder()
+
+    def _update_nav_dirty_dots(self) -> None:
+        """未保存页面在侧边栏对应导航项后显示圆点。"""
+        for key, btn in self._nav_buttons.items():
+            page = self.pages.get(key)
+            dirty = False
+            fn = getattr(page, "has_unsaved_changes", None)
+            if callable(fn):
+                try:
+                    dirty = bool(fn())
+                except Exception:  # noqa: BLE001
+                    dirty = False
+            text = self._nav_base_labels.get(key, btn.text()) + (" ●" if dirty else "")
+            if btn.text() != text:
+                btn.setText(text)
 
     def _update_recovery_reminder(self) -> None:
         if self._checked_recovery:
@@ -235,7 +254,10 @@ class MainWindow(QMainWindow):
                 if st.phase == "recovery":
                     res = self.app.engine.finish_recovery()
                 else:
-                    res = self.app.engine.end_session(enter_recovery=False)
+                    res = end_session_with_prompt(self.app, self, enter_recovery=False, recovery_seconds=0)
+                    if res is None:
+                        event.ignore()
+                        return
                 if not res.get("ok"):
                     QMessageBox.warning(self, "无法结束", res.get("error", "") + "\n请重试或选择“保留会话直接退出”。")
                     event.ignore()

@@ -109,6 +109,11 @@ class EngineIntegrationTests(unittest.TestCase):
         self.engine.start()
         self.profile = self.db.get_default_profile()
         self.ets = self.db.list_event_types(self.profile["id"])
+        # 默认模板为 F1/F2 对局开始/结束；集成测试需要第三个普通事件
+        if len(self.ets) < 3:
+            self.db.create_event_type(self.profile["id"], name="测试事件", hotkey="f6",
+                                      sound_path="kill.wav", volume=0.8, color="#4FC3F7")
+            self.ets = self.db.list_event_types(self.profile["id"])
 
     def _id(self):
         return self.id().split(".")[-1]
@@ -266,7 +271,7 @@ class DatabaseTests(unittest.TestCase):
     def test_profile_crud_import_export(self):
         pid = self.db.create_profile("射击游戏", "fps", copy_from=self.db.get_default_profile()["id"])
         ets = self.db.list_event_types(pid)
-        self.assertEqual(len(ets), 5)
+        self.assertEqual(len(ets), 2)
         self.db.update_event_type(ets[0]["id"], name="爆头", hotkey="ctrl+1", color="#FF0000")
         self.assertEqual(self.db.get_event_type(ets[0]["id"])["name"], "爆头")
         exp = self.db.export_profile(pid)
@@ -277,7 +282,7 @@ class DatabaseTests(unittest.TestCase):
         self.db.set_default_profile(pid)
         self.assertEqual(self.db.get_default_profile()["id"], pid)
         cid = self.db.copy_profile(pid, "射击-副本")
-        self.assertEqual(len(self.db.list_event_types(cid)), 5)
+        self.assertEqual(len(self.db.list_event_types(cid)), 2)
         self.db.delete_profile(pid)
         self.assertIsNotNone(self.db.get_default_profile())
 
@@ -286,7 +291,7 @@ class DatabaseTests(unittest.TestCase):
         ets = self.db.list_event_types(pid)
         snap = __import__("json").dumps({"event_types": ets}, ensure_ascii=False)
         self.db.update_event_type(ets[0]["id"], name="改名后", color="#000000")
-        self.assertIn('"name": "击杀"', snap.replace("击杀", "击杀"))
+        self.assertIn('"name": "对局开始"', snap)
 
 
 if __name__ == "__main__":

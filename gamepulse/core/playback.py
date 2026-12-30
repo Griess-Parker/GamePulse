@@ -71,6 +71,7 @@ class PlaybackController:
         self._lock = threading.RLock()
         self._state = STATE_IDLE
         self._session_id = ""
+        self._match_id = ""
         self._game_name = ""
         self._anchor: Optional[dict] = None
         self._samples: list[dict] = []
@@ -94,6 +95,7 @@ class PlaybackController:
             self._samples = []
             self._mono = []
             self._game_name = ""
+            self._match_id = ""
             if not sid:
                 return
             sess = self.db.get_session(sid)
@@ -108,12 +110,26 @@ class PlaybackController:
             self._samples = rows
             self._mono = [float(r["recv_mono"]) for r in rows]
 
+    def set_match(self, match_id: str) -> bool:
+        """按对局加载回放上下文：采样仍来自所属会话原始数据，锚点只允许该对局。"""
+        with self._lock:
+            match = self.db.get_match(str(match_id or ""))
+            if not match:
+                return False
+            self.set_session(match.get("session_id") or "")
+            self._match_id = match["id"]
+            if match.get("game_name"):
+                self._game_name = match.get("game_name") or self._game_name
+            return True
+
     def select_anchor(self, anchor_id: Optional[str]) -> bool:
         with self._lock:
             if not self._session_id or not anchor_id:
                 return False
             anchor = self.db.get_sync_anchor(str(anchor_id))
             if not anchor or anchor.get("session_id") != self._session_id:
+                return False
+            if self._match_id and anchor.get("match_id") != self._match_id:
                 return False
             self._anchor = anchor
             self._reset_clock()

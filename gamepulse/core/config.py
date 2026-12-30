@@ -38,6 +38,8 @@ class AppConfig:
     hrm_exe_path: str = ""                # 留空 = 项目上级目录 HeartRateMonitor.exe
     # ---- 管理员权限与快捷键 ----
     run_as_admin: bool = True             # 启动时自动请求管理员权限（全屏/管理员游戏下全局快捷键需要）
+    # ---- 多场对比 ----
+    compare_threshold_bpm: int = 140       # 对比指标“高于阈值持续时间”的心率阈值
     # ---- 录像同步（Steam 时间轴锚点） ----
     sync_anchor_hotkey: str = "f11"        # 记录阶段创建同步锚点（旁听不拦截，Steam 仍收到 F11）
     sync_calibrate_hotkey: str = "ctrl+f11"  # 回放阶段校准快捷键（避免向 Steam 添加新标记）
@@ -55,7 +57,8 @@ class AppConfig:
     overlay_color: str = "#ff5252"
     overlay_opacity: float = 0.85         # 0.2 ~ 1.0
     overlay_format: str = "❤ {bpm}"       # 可用占位符：{bpm} {phase} {time} {game}
-    overlay_show_extra: bool = True       # 第二行显示阶段/计时
+    overlay_show_extra: bool = True       # 第二行显示状态说明（可关闭）
+    overlay_extra_mode: str = "text"      # text=文字说明（阶段·时间·游戏）；icon=简化图标（图标+时间，赛前/赛后为倒计时）
 
 
 class ConfigStore:

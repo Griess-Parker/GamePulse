@@ -62,6 +62,8 @@ class EngineState:
     message: str = ""
     last_session_summary: Optional[dict] = None
     last_anchor: Optional[dict] = None
+    active_match: Optional[dict] = None
+    active_match_elapsed_ms: int = 0
 
 
 class RecordEngine:
@@ -79,8 +81,11 @@ class RecordEngine:
         self._sid = ""
         self._phase = PHASE_IDLE
         self._session_start_epoch = 0.0
+        self._session_start_mono_ns = 0
+        self._game_profile_id: Optional[int] = None
         self._game_name = ""
         self._game_mode = ""
+        self._active_match: Optional[dict] = None
         self._base_start_mono = 0.0
         self._base_total_ms = 0
         self._base_phase_id: Optional[int] = None
@@ -171,6 +176,12 @@ class RecordEngine:
     def post_message(self, text: str) -> None:
         self._q.put(("ui_msg", text))
 
+    def post_bound_action(self, et: dict, uid: str, mono_ns: int, utc: float,
+                          sound_requested: bool, source: str = "hotkey") -> None:
+        """绑定功能的事件行（开始/结束对局）：捕获时间戳后入队，由引擎原子执行功能并记事件。"""
+        self._q.put(("bound_action", dict(et), uid, int(mono_ns), float(utc),
+                     bool(sound_requested), str(source)))
+
     def post_anchor_request(self, mono_ns: int, utc: float, source: str = "hotkey") -> None:
         """快捷键/界面调用：尽快入队，由引擎线程按单调时钟计算会话时间并落库。"""
         self._q.put(("anchor", int(mono_ns), float(utc), str(source)))
@@ -201,9 +212,17 @@ class RecordEngine:
     def resume(self) -> dict:
         return self._call("resume")
 
-    def end_session(self, enter_recovery: bool = False, recovery_seconds: int = 0) -> dict:
+    def end_session(self, enter_recovery: bool = False, recovery_seconds: int = 0,
+                    auto_end_active_match: bool = False) -> dict:
         return self._call("end_session", enter_recovery=enter_recovery,
-                          recovery_seconds=recovery_seconds)
+                          recovery_seconds=recovery_seconds,
+                          auto_end_active_match=bool(auto_end_active_match))
+
+    def start_match(self) -> dict:
+        return self._call("start_match")
+
+    def end_match(self) -> dict:
+        return self._call("end_match")
 
     def finish_recovery(self) -> dict:
         return self._call("finish_recovery")
@@ -237,6 +256,8 @@ class RecordEngine:
             self._on_sound_started(item[1], item[2], item[3])
         elif kind == "ui_msg":
             self._set(message=str(item[1]))
+        elif kind == "bound_action":
+            self._on_bound_action(item[1], item[2], item[3], item[4], item[5], item[6])
         elif kind == "anchor":
             self._on_anchor(item[1], item[2], item[3] if len(item) > 3 else "hotkey")
         elif kind == "cmd":
@@ -362,11 +383,16 @@ class RecordEngine:
             log.info("anchor ignored: no active session")
             self._set(message="未开始心率会话，无法创建同步锚点")
             return
+        if not self._active_match:
+            log.info("anchor ignored: no active match")
+            self._set(message="当前没有进行中的对局，无法创建同步锚点（请先开始对局）")
+            return
         mono = mono_ns / 1e9
         elapsed = self._anchor_session_elapsed_ms(mono)
         try:
             anchor = self.db.create_sync_anchor(
-                self._sid, mono_ns, utc, phase=self._phase, session_elapsed_ms=elapsed)
+                self._sid, mono_ns, utc, phase=self._phase, session_elapsed_ms=elapsed,
+                match_id=self._active_match["id"])
         except Exception:  # noqa: BLE001
             log.exception("create sync anchor failed")
             self._set(message="创建同步锚点失败，请检查日志")
@@ -393,16 +419,102 @@ class RecordEngine:
         log.info("sync anchor created: session=%s no=%s phase=%s elapsed_ms=%s mono_ns=%s",
                  self._sid, anchor["anchor_no"], self._phase, elapsed, mono_ns)
 
+    # ================= 游戏对局（Match） =================
+    def _continuous_elapsed_ms(self, utc: float) -> Optional[int]:
+        """连续会话时间（含暂停/休息，按会话开始起的墙上时间计算），仅作展示/排序。"""
+        if self._session_start_epoch:
+            return max(0, int(round((utc - self._session_start_epoch) * 1000)))
+        return None
+
+    def _do_end_match(self, mono_ns: int, utc: float) -> Optional[dict]:
+        if not self._active_match:
+            self._set(message="当前没有进行中的对局，无法结束对局")
+            log.info("end match ignored: no active match")
+            return None
+        match = self._active_match
+        try:
+            self.db.end_match(
+                match["id"], utc, end_utc=iso_utc(utc), end_local=iso_local(utc),
+                end_elapsed_ms=self._continuous_elapsed_ms(utc), end_mono_ns=int(mono_ns))
+        except Exception:  # noqa: BLE001
+            log.exception("end match failed")
+            self._set(message="结束对局失败，请检查日志")
+            return None
+        self._active_match = None
+        self.db.add_connection_log("match_end", f"{self._sid}#{match.get('match_no')}")
+        duration_ms = max(0, int(round((utc - float(match.get("start_epoch") or utc)) * 1000)))
+        self._sync_state(mono_ns / 1e9, utc)
+        self._set(message=f"已结束对局 #{match.get('match_no')}（{self._fmt_anchor_time(duration_ms)}）")
+        log.info("match ended: session=%s match=%s no=%s duration_ms=%s",
+                 self._sid, match["id"], match.get("match_no"), duration_ms)
+        return {"ok": True, "match": match, "duration_ms": duration_ms}
+
+    def _do_start_match(self, mono_ns: int, utc: float) -> Optional[dict]:
+        if self._phase == PHASE_IDLE or not self._sid:
+            self._set(message="未开始心率会话，请先启动心率采集")
+            log.info("start match ignored: no active session")
+            return None
+        if self._phase != PHASE_GAMING:
+            self._set(message="只有游戏记录中阶段才能开始对局")
+            log.info("start match ignored: phase=%s", self._phase)
+            return None
+        ended = None
+        if self._active_match:
+            # 已有进行中对局：直接自动结束上一场并开始新一场（不静默覆盖）
+            ended = self._do_end_match(mono_ns, utc)
+            if not ended or self._active_match is not None:
+                return None
+        try:
+            match = self.db.create_match(
+                self._sid, utc, game_profile_id=self._game_profile_id,
+                game_name=self._game_name, game_mode=self._game_mode,
+                start_utc=iso_utc(utc), start_local=iso_local(utc),
+                start_elapsed_ms=self._continuous_elapsed_ms(utc),
+                start_mono_ns=int(mono_ns), note="")
+        except Exception:  # noqa: BLE001
+            log.exception("start match failed")
+            self._set(message="开始对局失败，请检查日志")
+            return None
+        self._active_match = match
+        self.db.add_connection_log("match_start", f"{self._sid}#{match['match_no']}")
+        self._sync_state(mono_ns / 1e9, utc)
+        if ended:
+            msg = (f"已自动结束上一场对局 #{ended['match'].get('match_no')}，"
+                   f"并开始对局 #{match['match_no']}")
+        else:
+            msg = f"已开始对局 #{match['match_no']}"
+        self._set(message=msg)
+        log.info("match started: session=%s match=%s no=%s", self._sid, match["id"], match["match_no"])
+        return {"ok": True, "match": match, "auto_ended": ended["match"] if ended else None}
+
+    def _cmd_start_match(self) -> dict:
+        mono_ns = time.monotonic_ns()
+        utc = time.time()
+        res = self._do_start_match(mono_ns, utc)
+        if not res:
+            return {"ok": False, "error": self._state.message or "无法开始对局"}
+        return res
+
+    def _cmd_end_match(self) -> dict:
+        if self._phase != PHASE_GAMING:
+            self._set(message="只有游戏记录中阶段才能结束对局")
+            return {"ok": False, "error": "只有游戏记录中阶段才能结束对局"}
+        mono_ns = time.monotonic_ns()
+        utc = time.time()
+        res = self._do_end_match(mono_ns, utc)
+        if not res:
+            return {"ok": False, "error": self._state.message or "无法结束对局"}
+        return res
+
     # ================= 事件 =================
-    def _on_event(self, et: dict, uid: str, mono: float, utc: float,
-                  sound_requested: bool, source: str) -> None:
-        if self._phase != PHASE_GAMING or not self._sid:
-            log.info("event ignored, phase=%s", self._phase)
-            return
+    def _record_event(self, et: dict, uid: str, mono: float, utc: float,
+                      sound_requested: bool, source: str,
+                      match_id: Optional[str] = None) -> None:
         elapsed = self._gaming_elapsed_ms(mono)
         ev = {
             "id": uid,
             "session_id": self._sid,
+            "match_id": match_id,
             "event_type_id": et.get("id"),
             "event_name_snapshot": et.get("name", "事件"),
             "color_snapshot": et.get("color", "#4FC3F7"),
@@ -426,11 +538,48 @@ class RecordEngine:
         self._events_recent.append({
             "id": uid, "name": ev["event_name_snapshot"], "elapsed_ms": elapsed,
             "epoch": utc, "color": ev["color_snapshot"], "heart_rate": ev["heart_rate"],
-            "source": source,
+            "source": source, "match_id": match_id,
         })
         if len(self._events_recent) > 30:
             self._events_recent = self._events_recent[-30:]
         self._state.events_recent = self._events_recent
+
+    def _on_event(self, et: dict, uid: str, mono: float, utc: float,
+                  sound_requested: bool, source: str) -> None:
+        if self._phase != PHASE_GAMING or not self._sid:
+            log.info("event ignored, phase=%s", self._phase)
+            return
+        match_id = self._active_match["id"] if self._active_match else None
+        self._record_event(et, uid, mono, utc, sound_requested, source, match_id=match_id)
+
+    def _on_bound_action(self, et: dict, uid: str, mono_ns: int, utc: float,
+                         sound_requested: bool, source: str) -> None:
+        """事件行绑定的对局功能：执行动作，同时把该行作为普通事件记录。"""
+        func = et.get("bind_function") or ""
+        if self._phase == PHASE_IDLE or not self._sid:
+            self._set(message="未开始心率会话，请先启动心率采集")
+            log.info("bound action ignored: no active session, func=%s", func)
+            return
+        if self._phase != PHASE_GAMING:
+            self._set(message="只有游戏记录中阶段才能执行对局操作")
+            log.info("bound action ignored: phase=%s func=%s", self._phase, func)
+            return
+        mono = mono_ns / 1e9
+        if func == "match_start":
+            res = self._do_start_match(mono_ns, utc)
+            if not res or not res.get("ok"):
+                return
+            self._record_event(et, uid, mono, utc, sound_requested, source,
+                               match_id=res["match"]["id"])
+        elif func == "match_end":
+            res = self._do_end_match(mono_ns, utc)
+            if not res or not res.get("ok"):
+                return
+            self._record_event(et, uid, mono, utc, sound_requested, source,
+                               match_id=res["match"]["id"])
+        else:
+            match_id = self._active_match["id"] if self._active_match else None
+            self._record_event(et, uid, mono, utc, sound_requested, source, match_id=match_id)
 
     def _on_sound_started(self, uid: str, mono: float, utc: float) -> None:
         ev = self.db.get_event(uid)
@@ -455,10 +604,13 @@ class RecordEngine:
         self.db.create_session(
             sid, game_profile_id=profile.get("id"), game_name=profile.get("game_name", ""),
             game_mode=game_mode, start_time_utc=iso_utc(utc), start_time_local=iso_local(utc),
-            start_epoch=utc, status="recording", notes=notes, profile_snapshot=snapshot)
+            start_epoch=utc, start_mono_ns=int(round(mono * 1e9)), status="recording",
+            notes=notes, profile_snapshot=snapshot)
         self._reset_runtime()
         self._sid = sid
         self._session_start_epoch = utc
+        self._session_start_mono_ns = int(round(mono * 1e9))
+        self._game_profile_id = profile.get("id")
         self._game_name = profile.get("game_name", "")
         self._game_mode = game_mode
         self._last_commit_mono = mono
@@ -473,7 +625,8 @@ class RecordEngine:
             self._begin_gaming(mono, utc)
             msg = "游戏记录已开始"
         self._sync_state(mono, utc)
-        self._set(message=msg, events_recent=[], recent_anchors=[], last_session_summary=None)
+        self._set(message=msg, events_recent=[], recent_anchors=[], last_session_summary=None,
+                  active_match=None, active_match_elapsed_ms=0)
         self.db.add_connection_log("session_start", sid)
         return {"ok": True, "session_id": sid, "phase": self._phase}
 
@@ -516,10 +669,18 @@ class RecordEngine:
         self._set(message="已恢复记录")
         return {"ok": True, "elapsed_ms": self._active_acc_ms}
 
-    def _cmd_end_session(self, enter_recovery: bool = False, recovery_seconds: int = 0) -> dict:
+    def _cmd_end_session(self, enter_recovery: bool = False, recovery_seconds: int = 0,
+                         auto_end_active_match: bool = False) -> dict:
         if self._phase not in (PHASE_GAMING, PHASE_PAUSED):
             return {"ok": False, "error": "当前没有可结束的游戏记录"}
         mono, utc = time.monotonic(), time.time()
+        if self._active_match and not auto_end_active_match:
+            return {"ok": False, "error": "当前对局进行中，请先结束对局或确认自动结束",
+                    "code": "active_match", "active_match": self._active_match}
+        if self._active_match:
+            ended = self._do_end_match(int(round(mono * 1e9)), utc)
+            if not ended:
+                return {"ok": False, "error": "自动结束当前对局失败，请重试"}
         if self._phase == PHASE_PAUSED:
             if self._pause_phase_id is not None:
                 self.db.close_phase(self._pause_phase_id, utc, self._active_acc_ms,
@@ -593,6 +754,11 @@ class RecordEngine:
         acc = max(acc, int(row.get("duration_ms") or 0), last_elapsed)
 
         if mode == "finalize":
+            # 关闭未完成对局（截到会话末尾）
+            for m in self.db.list_active_matches(sid):
+                self.db.end_match(m["id"], utc, end_utc=iso_utc(utc), end_local=iso_local(utc),
+                                  end_elapsed_ms=max(0, int(round((utc - float(row.get("start_epoch") or utc)) * 1000))),
+                                  end_mono_ns=None)
             # 关闭所有未结束阶段
             for ph in phases:
                 if ph.get("end_utc") is None:
@@ -615,8 +781,11 @@ class RecordEngine:
         self._reset_runtime()
         self._sid = sid
         self._session_start_epoch = row.get("start_epoch") or utc
+        self._session_start_mono_ns = int(row.get("start_mono_ns") or 0)
+        self._game_profile_id = row.get("game_profile_id")
         self._game_name = row.get("game_name", "")
         self._game_mode = row.get("game_mode", "")
+        self._active_match = self.db.get_active_match(sid)
         self._active_acc_ms = int(acc)
         self._game_duration_ms = int(acc)
         self._phase = PHASE_PAUSED
@@ -675,6 +844,8 @@ class RecordEngine:
 
     def _finalize(self, mono: float, utc: float) -> dict:
         sid = self._sid
+        if self._active_match:
+            self._do_end_match(int(round(mono * 1e9)), utc)
         if self._phase == PHASE_RECOVERY and self._rec_phase_id is not None:
             dur = int(round((mono - self._rec_start_mono) * 1000))
             self.db.close_phase(self._rec_phase_id, utc, dur, dur)
@@ -712,8 +883,11 @@ class RecordEngine:
         self._sid = ""
         self._phase = PHASE_IDLE
         self._session_start_epoch = 0.0
+        self._session_start_mono_ns = 0
+        self._game_profile_id = None
         self._game_name = ""
         self._game_mode = ""
+        self._active_match = None
         self._base_start_mono = 0.0
         self._base_total_ms = 0
         self._base_phase_id = None
@@ -741,6 +915,8 @@ class RecordEngine:
         self._state.valid_count = 0
         self._state.gap_count = 0
         self._state.last_anchor = None
+        self._state.active_match = None
+        self._state.active_match_elapsed_ms = 0
 
     def _reset_gap_tracker(self) -> None:
         self._last_valid_mono = None
@@ -806,6 +982,15 @@ class RecordEngine:
         st.valid_count = self._valid_count
         st.gap_count = self._gap_count
         st.latest_valid_bpm = self._latest_valid_bpm
+        st.active_match = copy.deepcopy(self._active_match) if self._active_match else None
+        if self._active_match:
+            try:
+                st.active_match_elapsed_ms = max(
+                    0, int(round((utc - float(self._active_match.get("start_epoch") or utc)) * 1000)))
+            except Exception:  # noqa: BLE001
+                st.active_match_elapsed_ms = 0
+        else:
+            st.active_match_elapsed_ms = 0
 
     def _update_fields(self, **kw: Any) -> None:
         with self._state_lock:
@@ -843,4 +1028,28 @@ def fire_event(engine: RecordEngine, audio, et: dict, source: str = "hotkey") ->
             log.exception("audio play exception")
             sound_ok = False
     engine.post_event(et, uid, mono, utc, sound_ok, source)
+    return uid
+
+
+def fire_bound_event(engine: RecordEngine, audio, et: dict, source: str = "hotkey") -> Optional[str]:
+    """事件行绑定对局功能时的入口：执行对局动作并同时记录该事件。
+
+    即使当前不在游戏阶段也投递给引擎，由引擎给出提示（空闲/基线/暂停/恢复）。
+    """
+    if et.get("enabled") is False or et.get("enabled") == 0:
+        return None
+    if not (et.get("bind_function") or ""):
+        return fire_event(engine, audio, et, source)
+    uid = str(uuid.uuid4())
+    mono_ns = time.monotonic_ns()
+    utc = time.time()
+    sound_ok = False
+    if engine.is_gaming() and audio is not None and et.get("sound_enabled") and et.get("sound_path"):
+        try:
+            sound_ok, _err = audio.play(et.get("sound_path", ""), float(et.get("volume", 0.8)),
+                                        uid=uid, on_start=engine.post_sound_started)
+        except Exception:  # noqa: BLE001
+            log.exception("audio play exception")
+            sound_ok = False
+    engine.post_bound_action(et, uid, mono_ns, utc, sound_ok, source)
     return uid
