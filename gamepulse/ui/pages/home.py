@@ -355,7 +355,7 @@ class HomePage(QWidget):
 
         # 全局同步锚点按钮：与游戏配置无关，始终显示在事件按钮末尾
         c = self.app.cfg.data
-        anchor_hk = normalize_hotkey(c.sync_anchor_hotkey or "f11")
+        anchor_hk = normalize_hotkey(c.sync_anchor_hotkey or "f10")
         anchor_text = "时间锚点" + (f"  [{anchor_hk.upper()}]" if anchor_hk else "")
         ab = QPushButton(anchor_text)
         ab.setObjectName("eventBtn")

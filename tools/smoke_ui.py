@@ -246,7 +246,7 @@ win.navigate("home")
 app.processEvents()
 p_home.refresh()
 app.processEvents()
-assert p_home._anchor_button is not None and "F11" in p_home._anchor_button.text()
+assert p_home._anchor_button is not None and "F10" in p_home._anchor_button.text()
 _st = ctl.engine.snapshot()
 assert len(_st.recent_anchors) >= 1, _st.recent_anchors
 assert p_home.recent_list.count() >= 1
@@ -370,6 +370,14 @@ print("drag-move ok:", ev_after["elapsed_ms"])
 png_path = os.path.join(SHOTS, "export_review.png")
 assert rp.chart.export_png(png_path), "png export failed"
 print("png export ok", os.path.getsize(png_path))
+# CSV / JSON 导出（打包运行时也需验证）
+from gamepulse.core import exporter as _exporter  # noqa: E402
+csv_path = os.path.join(SHOTS, "export_review.csv")
+json_path = os.path.join(SHOTS, "export_review.json")
+_exporter.export_samples_csv(ctl.db, sid1, csv_path)
+_exporter.export_session_json(ctl.db, sid1, json_path)
+assert os.path.getsize(csv_path) > 0 and os.path.getsize(json_path) > 0
+print("csv/json export ok", os.path.getsize(csv_path), os.path.getsize(json_path))
 # 曲线视角切换到单个对局
 _midx = rp.view_combo.findData(f"match:{mid1}")
 assert _midx >= 0, "match view not found in review"
@@ -451,8 +459,8 @@ sp._on_stop()
 app.processEvents()
 assert not ctl.playback.snapshot().engaged
 # 按键设置：默认值、自定义保存、冲突提示、恢复默认
-assert sp.anchor_hk_edit.text() == "F11", sp.anchor_hk_edit.text()
-assert sp.cal_hk_edit.text() == "CTRL+F11", sp.cal_hk_edit.text()
+assert sp.anchor_hk_edit.text() == "F10", sp.anchor_hk_edit.text()
+assert sp.cal_hk_edit.text() == "CTRL+F10", sp.cal_hk_edit.text()
 assert sp.anchor_sound_combo.currentData() == "anchor.wav"
 assert sp.anchor_sound_cb.isChecked()
 sp.anchor_hk_edit.setText("F12")
@@ -469,9 +477,9 @@ assert "F12" in p_home._anchor_button.text(), p_home._anchor_button.text()
 sp.cal_hk_edit.setText("F12")
 sp._save_key_settings()
 app.processEvents()
-assert ctl.cfg.data.sync_calibrate_hotkey == "ctrl+f11"
+assert ctl.cfg.data.sync_calibrate_hotkey == "ctrl+f10"
 assert sp.key_status.isVisible() and sp.key_status.text()
-sp.cal_hk_edit.setText("CTRL+F11")  # 先解除与锚点快捷键的重复
+sp.cal_hk_edit.setText("CTRL+F10")  # 先解除与锚点快捷键的重复
 sp.anchor_sound_cb.setChecked(False)
 sp.anchor_sound_combo.setCurrentIndex(sp.anchor_sound_combo.findData("mark.wav"))
 sp.anchor_vol_slider.setValue(55)
@@ -487,11 +495,11 @@ sp._restore_default_hk("anchor")
 sp._restore_default_hk("calibrate")
 sp._save_key_settings()
 app.processEvents()
-assert ctl.cfg.data.sync_anchor_hotkey == "f11"
-assert ctl.cfg.data.sync_calibrate_hotkey == "ctrl+f11"
+assert ctl.cfg.data.sync_anchor_hotkey == "f10"
+assert ctl.cfg.data.sync_calibrate_hotkey == "ctrl+f10"
 assert ctl.cfg.data.sync_anchor_sound_enabled is True
 assert ctl.cfg.data.sync_anchor_sound_path == "anchor.wav"
-assert "F11" in p_home._anchor_button.text()
+assert "F10" in p_home._anchor_button.text()
 print("sync key settings ok")
 # 倒计时：开始播放后悬浮窗显示绿色倒计时，倒计时结束才从同步点推进
 sp.countdown_spin.setValue(2)

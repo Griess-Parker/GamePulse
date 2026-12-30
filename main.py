@@ -19,7 +19,7 @@ from gamepulse.ui.theme import QSS
 log = logging.getLogger(__name__)
 
 APP_USER_MODEL_ID = "GamePulse.Desktop.1"
-ICON_PATH = paths.APP_DIR / "assets" / "gamepulse.ico"
+ICON_PATH = paths.RESOURCE_DIR / "assets" / "gamepulse.ico"
 
 
 def _set_windows_app_id() -> None:
@@ -52,9 +52,15 @@ def _maybe_elevate() -> None:
         return
     try:
         import ctypes
-        params = f'"{os.path.abspath(__file__)}"'
-        rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", sys.executable, params,
-                                                 str(paths.APP_DIR), 1)
+        import subprocess
+        if paths.FROZEN:
+            # 冻结运行：sys.executable 是 GamePulse.exe，透传启动参数
+            params = subprocess.list2cmdline(sys.argv[1:])
+            cwd = str(paths.EXE_DIR)
+        else:
+            params = f'"{os.path.abspath(__file__)}"'
+            cwd = str(paths.APP_DIR)
+        rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", sys.executable, params, cwd, 1)
         if int(rc) > 32:
             sys.exit(0)
     except Exception:  # noqa: BLE001
@@ -86,7 +92,8 @@ def _excepthook(exc_type, exc, tb):
     text = "".join(traceback.format_exception(exc_type, exc, tb))
     logging.getLogger("gamepulse").error("uncaught exception:\n%s", text)
     try:
-        QMessageBox.critical(None, "发生未处理的异常", f"{exc_type.__name__}: {exc}\n\n详细信息已写入 data/logs/gamepulse.log")
+        QMessageBox.critical(None, "发生未处理的异常",
+                             f"{exc_type.__name__}: {exc}\n\n详细信息已写入 {paths.LOG_DIR / 'gamepulse.log'}")
     except Exception:
         pass
 

@@ -115,8 +115,8 @@ class AppController:
         except Exception:  # noqa: BLE001
             ets = []
         specials = {
-            "anchor": self.cfg.data.sync_anchor_hotkey or "f11",
-            "calibrate": self.cfg.data.sync_calibrate_hotkey or "ctrl+f11",
+            "anchor": self.cfg.data.sync_anchor_hotkey or "f10",
+            "calibrate": self.cfg.data.sync_calibrate_hotkey or "ctrl+f10",
         }
         return self.hotkeys.register_all(ets, specials)
 
@@ -221,11 +221,16 @@ class AppController:
             return False
         try:
             import ctypes
-            main_py = str(paths.APP_DIR / "main.py")
-            params = f'"{main_py}"'
+            import subprocess
+            if paths.FROZEN:
+                params = subprocess.list2cmdline(sys.argv[1:])
+                cwd = str(paths.EXE_DIR)
+            else:
+                main_py = str(paths.APP_DIR / "main.py")
+                params = f'"{main_py}"'
+                cwd = str(paths.APP_DIR)
             rc = ctypes.windll.shell32.ShellExecuteW(None, "runas",
-                                                     sys.executable, params,
-                                                     str(paths.APP_DIR), 1)
+                                                     sys.executable, params, cwd, 1)
             return int(rc) > 32
         except Exception:  # noqa: BLE001
             log.exception("elevate failed")

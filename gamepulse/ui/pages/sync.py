@@ -1,7 +1,7 @@
 """录像同步：管理同步锚点，并在历史回放时用锚点校准心率播放位置。
 
 第一版为手动锚点同步：
-- 记录阶段按 F11：GP 记录单调时钟锚点（不拦截 Steam 的 F11 标记）。
+- 记录阶段按 F10（可自定义）：GP 记录单调时钟锚点（仅旁听，不拦截 Steam 自己的标记）。
 - 回放阶段：Steam 定位到标记并暂停 → 选择锚点并校准 → 两边开始播放。
 - GP 无法读取 Steam 的播放/暂停状态，暂停、跳转、倍速变化后需重新校准。
 """
@@ -162,7 +162,7 @@ class SyncPage(QWidget):
         self.anchor_table.setColumnWidth(3, 96)
         self.anchor_table.itemSelectionChanged.connect(self._on_anchor_selected)
         left.vbox.addWidget(self.anchor_table, 1)
-        self.anchor_empty = QLabel("该会话还没有锚点：记录阶段按 F11 创建。")
+        self.anchor_empty = QLabel("该对局还没有锚点：对局进行中按 F10 创建。")
         self.anchor_empty.setObjectName("muted")
         self.anchor_empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
         left.vbox.addWidget(self.anchor_empty)
@@ -301,7 +301,7 @@ class SyncPage(QWidget):
         hk_row = QHBoxLayout()
         hk_row.addWidget(QLabel("锚点快捷键"))
         self.anchor_hk_edit = QLineEdit()
-        self.anchor_hk_edit.setPlaceholderText("例如 f11")
+        self.anchor_hk_edit.setPlaceholderText("例如 f10")
         self.anchor_hk_edit.setMaxLength(40)
         self.anchor_hk_edit.setMinimumWidth(92)
         self.anchor_hk_edit.textChanged.connect(self._mark_key_dirty)
@@ -310,7 +310,7 @@ class SyncPage(QWidget):
         b_cap_a.clicked.connect(lambda: self._capture("anchor"))
         hk_row.addWidget(b_cap_a)
         self._cap_buttons["anchor"] = b_cap_a
-        b_def_a = make_button("重置", tip="恢复默认 F11")
+        b_def_a = make_button("重置", tip="恢复默认 F10")
         b_def_a.clicked.connect(lambda: self._restore_default_hk("anchor"))
         hk_row.addWidget(b_def_a)
         card.vbox.addLayout(hk_row)
@@ -318,7 +318,7 @@ class SyncPage(QWidget):
         cal_row = QHBoxLayout()
         cal_row.addWidget(QLabel("校准快捷键"))
         self.cal_hk_edit = QLineEdit()
-        self.cal_hk_edit.setPlaceholderText("例如 ctrl+f11")
+        self.cal_hk_edit.setPlaceholderText("例如 ctrl+f10")
         self.cal_hk_edit.setMaxLength(40)
         self.cal_hk_edit.setMinimumWidth(92)
         self.cal_hk_edit.textChanged.connect(self._mark_key_dirty)
@@ -327,7 +327,7 @@ class SyncPage(QWidget):
         b_cap_c.clicked.connect(lambda: self._capture("calibrate"))
         cal_row.addWidget(b_cap_c)
         self._cap_buttons["calibrate"] = b_cap_c
-        b_def_c = make_button("重置", tip="恢复默认 Ctrl+F11")
+        b_def_c = make_button("重置", tip="恢复默认 Ctrl+F10")
         b_def_c.clicked.connect(lambda: self._restore_default_hk("calibrate"))
         cal_row.addWidget(b_def_c)
         card.vbox.addLayout(cal_row)
@@ -381,8 +381,8 @@ class SyncPage(QWidget):
     def _load_key_settings(self) -> None:
         c = self.app.cfg.data
         self._loading_keys = True
-        self.anchor_hk_edit.setText(normalize_hotkey(c.sync_anchor_hotkey or "f11").upper())
-        self.cal_hk_edit.setText(normalize_hotkey(c.sync_calibrate_hotkey or "ctrl+f11").upper())
+        self.anchor_hk_edit.setText(normalize_hotkey(c.sync_anchor_hotkey or "f10").upper())
+        self.cal_hk_edit.setText(normalize_hotkey(c.sync_calibrate_hotkey or "ctrl+f10").upper())
         self._reload_anchor_sounds(c.sync_anchor_sound_path or "anchor.wav")
         self.anchor_sound_cb.setChecked(bool(c.sync_anchor_sound_enabled))
         vol = int(round(max(0.0, min(1.0, float(c.sync_anchor_volume or 0.8))) * 100))
@@ -479,7 +479,7 @@ class SyncPage(QWidget):
         if self._capturing:
             self._cancel_capture()
         edit = self.anchor_hk_edit if field == "anchor" else self.cal_hk_edit
-        edit.setText("F11" if field == "anchor" else "CTRL+F11")
+        edit.setText("F10" if field == "anchor" else "CTRL+F10")
 
     def _capture(self, field: str) -> None:
         if self._capturing:
@@ -494,7 +494,7 @@ class SyncPage(QWidget):
             b.setEnabled(name == field)
         self.btn_save_keys.setEnabled(False)
         self.btn_revert_keys.setEnabled(False)
-        self._set_key_status("请直接按下按键或组合键…（例如 F11、Ctrl+F11；Esc 取消）", theme.ACCENT)
+        self._set_key_status("请直接按下按键或组合键…（例如 F10、Ctrl+F10；Esc 取消）", theme.ACCENT)
         # 录入期间暂停全局热键，避免正在录入的按键触发事件或创建锚点
         try:
             self.app.hotkeys.unregister_all()
@@ -612,8 +612,8 @@ class SyncPage(QWidget):
 
     def _refresh_hotkey_texts(self) -> None:
         c = self.app.cfg.data
-        anchor_hk = normalize_hotkey(c.sync_anchor_hotkey or "f11").upper() or "F11"
-        cal_hk = normalize_hotkey(c.sync_calibrate_hotkey or "ctrl+f11").upper() or "CTRL+F11"
+        anchor_hk = normalize_hotkey(c.sync_anchor_hotkey or "f10").upper() or "F10"
+        cal_hk = normalize_hotkey(c.sync_calibrate_hotkey or "ctrl+f10").upper() or "CTRL+F10"
         self.hint_label.setText(
             f"对局进行中按 {anchor_hk} 创建该对局锚点（仅旁听按键，不拦截 Steam 标记，"
             f"Steam 标记请以 Steam 界面为准）；回放校准快捷键 {cal_hk}。")
@@ -622,10 +622,10 @@ class SyncPage(QWidget):
         self.anchor_empty.setText(f"该对局还没有锚点：对局进行中按 {anchor_hk} 创建。")
         self.hint_label.setToolTip(
             "若 GamePulse 已创建锚点但 Steam 时间轴上没有标记，请检查：\n"
-            "· Steam 设置 → 游戏录制 中时间轴快捷键仍为 F11，且录制/叠加层已开启；\n"
+            "· Steam 设置 → 游戏录制 中时间轴快捷键仍为 Steam 自己的 F11（GamePulse 锚点默认是 F10），且录制/叠加层已开启；\n"
             "· 游戏以管理员身份运行时，GamePulse 也需以管理员身份运行；\n"
             "· 独占全屏可能拦截叠加层，建议改为无边框窗口模式。\n"
-            "GamePulse 只能确认自身检测到 F11 并创建锚点，无法验证 Steam 是否添加标记。")
+            f"GamePulse 只能确认自身检测到 {anchor_hk} 并创建锚点，无法验证 Steam 是否添加标记。")
 
     # ---------------- 页面生命周期 ----------------
     def showEvent(self, event) -> None:
@@ -837,7 +837,7 @@ class SyncPage(QWidget):
         else:
             self.state_pill.set(pb.state_label, _STATE_TONES.get(pb.state, "neutral"))
         if pb.state == STATE_CALIBRATED and self._prev_pb_state != STATE_CALIBRATED:
-            # 校准（按钮或 Ctrl+F11）会把锚点标记为已用于同步，刷新列表显示
+            # 校准（按钮或校准快捷键）会把锚点标记为已用于同步，刷新列表显示
             self._reload_anchors()
         self._prev_pb_state = pb.state
 

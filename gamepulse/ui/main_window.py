@@ -45,7 +45,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.app = app
         self.setWindowTitle("GamePulse · 游戏心率记录与复盘")
-        icon_path = paths.APP_DIR / "assets" / "gamepulse.ico"
+        icon_path = paths.RESOURCE_DIR / "assets" / "gamepulse.ico"
         if icon_path.exists():
             self.setWindowIcon(QIcon(str(icon_path)))
         self.resize(1360, 880)

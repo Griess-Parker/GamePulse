@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from . import stats as stats_mod
-from .config import ConfigStore
+from .config import ConfigStore, effective_gap_threshold_ms
 from .database import Database, iso_local, iso_utc
 from .protocol import ParsedMessage
 from .ws_client import STATE_DISCONNECTED  # noqa: F401
@@ -325,7 +325,7 @@ class RecordEngine:
             if phase in (PHASE_BASELINE, PHASE_GAMING, PHASE_RECOVERY):
                 if self._last_valid_mono is not None:
                     gap_ms = (mono - self._last_valid_mono) * 1000.0
-                    if gap_ms > self.cfg.data.gap_threshold_ms and self._last_valid_epoch is not None:
+                    if gap_ms > effective_gap_threshold_ms(self.cfg.data) and self._last_valid_epoch is not None:
                         self.db.insert_gap(self._sid, phase, self._last_valid_epoch, utc,
                                            reason="接收中断")
                         self._gap_count += 1
@@ -378,7 +378,7 @@ class RecordEngine:
         return None
 
     def _on_anchor(self, mono_ns: int, utc: float, source: str = "hotkey") -> None:
-        """F11：在当前心率会话中保存一个同步锚点（不修改原始心率数据）。"""
+        """创建同步锚点：在当前心率会话/对局中保存时钟锚点（不修改原始心率数据）。"""
         if self._phase == PHASE_IDLE or not self._sid:
             log.info("anchor ignored: no active session")
             self._set(message="未开始心率会话，无法创建同步锚点")
@@ -704,7 +704,7 @@ class RecordEngine:
                 self._game_phase_id = None
             # 结束前的尾部中断
             if self._last_valid_mono is not None and self._last_valid_epoch is not None:
-                if (mono - self._last_valid_mono) * 1000.0 > self.cfg.data.gap_threshold_ms:
+                if (mono - self._last_valid_mono) * 1000.0 > effective_gap_threshold_ms(self.cfg.data):
                     self.db.insert_gap(self._sid, PHASE_GAMING, self._last_valid_epoch, utc,
                                        reason="结束前无有效数据")
                     self._gap_count += 1
@@ -867,7 +867,7 @@ class RecordEngine:
             rec_dur = 0
         if self._phase == PHASE_RECOVERY:
             if self._last_valid_mono is not None and self._last_valid_epoch is not None:
-                if (mono - self._last_valid_mono) * 1000.0 > self.cfg.data.gap_threshold_ms:
+                if (mono - self._last_valid_mono) * 1000.0 > effective_gap_threshold_ms(self.cfg.data):
                     self.db.insert_gap(sid, PHASE_RECOVERY, self._last_valid_epoch, utc,
                                        reason="恢复期结束前无有效数据")
         self._flush_samples()

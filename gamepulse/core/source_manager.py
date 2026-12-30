@@ -32,7 +32,14 @@ WS_NO_HEARTBEAT_SWITCH_SECONDS = 15.0   # 自动模式下 WS 超过该时长无�
 
 
 def default_hrm_exe() -> Path:
-    # 默认约定：HeartRateMonitor.exe 与 GamePulse 目录位于同一父目录下
+    # 默认约定：HeartRateMonitor.exe 与 GamePulse 目录位于同一父目录下（源码模式）
+    if getattr(sys, "frozen", False):
+        exe_dir = Path(sys.executable).resolve().parent
+        for base in (exe_dir, exe_dir.parent, exe_dir.parent.parent):
+            cand = base / "HeartRateMonitor.exe"
+            if cand.exists():
+                return cand
+        return exe_dir / "HeartRateMonitor.exe"
     return Path(__file__).resolve().parent.parent.parent.parent / "HeartRateMonitor.exe"
 
 

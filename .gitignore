@@ -25,3 +25,4 @@ tools/*.txt
 build/
 dist/
 *.spec
+!packaging/GamePulse.spec

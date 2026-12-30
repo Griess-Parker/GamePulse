@@ -1,0 +1,41 @@
+# GamePulse 独立构建依赖清单（PyInstaller onedir）
+# 构建环境：Python 3.12.2 (win64) / PyInstaller 6.22.3 / PySide6-Essentials 6.12.1
+# 生成时间：2026-12-31
+# 说明：
+# - 与 requirements.txt 相比，改用 PySide6-Essentials（不含 WebEngine/Addons/Pdf），并排除未使用的 Pillow。
+# - 仅用于独立构建环境（E:\APP\心率投屏工具\GamePulse-build\venv），不影响现有 .venv。
+# - 包含 PyInstaller 及其构建期依赖（pyinstaller / pyinstaller-hooks-contrib / altgraph / pefile / pywin32-ctypes / packaging / setuptools）。
+# 安装示例：
+#   set PIP_CACHE_DIR=E:\APP\心率投屏工具\GamePulse-build\pip-cache
+#   set TEMP=E:\APP\心率投屏工具\GamePulse-build\tmp
+#   set TMP=E:\APP\心率投屏工具\GamePulse-build\tmp
+#   E:\APP\心率投屏工具\GamePulse-build\venv\Scripts\python.exe -m pip install -r requirements-build.txt
+
+altgraph==0.17.5
+bleak==3.1.0
+cffi==2.1.1
+colorama==0.4.6
+keyboard==0.13.5
+numpy==2.5.5
+packaging==26.4
+pefile==2024.8.26
+pycparser==3.12
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.11
+pyqtgraph==0.14.0
+PySide6_Essentials==6.12.1
+pywin32-ctypes==0.2.3
+setuptools==84.2.1
+shiboken6==6.12.1
+sounddevice==0.5.6
+typing_extensions==4.16.0
+websockets==17.4
+winrt-runtime==4.2.1
+winrt-Windows.Devices.Bluetooth==4!10.0.28000.3231
+winrt-Windows.Devices.Bluetooth.Advertisement==4!10.0.28000.3231
+winrt-Windows.Devices.Bluetooth.GenericAttributeProfile==4!10.0.28000.3231
+winrt-Windows.Devices.Enumeration==4!10.0.28000.3231
+winrt-Windows.Devices.Radios==4!10.0.28000.3231
+winrt-Windows.Foundation==4!10.0.28000.3231
+winrt-Windows.Foundation.Collections==4!10.0.28000.3231
+winrt-Windows.Storage.Streams==4!10.0.28000.3231

@@ -104,3 +104,21 @@
 - 全量自动化：**`Ran 53 tests, OK`**（原 50 项 + 新增 3 项）。
 - 离屏 UI 冒烟 **`SMOKE_OK`**：新增截图 `03_session_gaming.png`（当前会话工作台）、`03b_session_idle.png`（空闲空状态）；首页 `02_home_gaming.png` 验证归属标签；验证当前会话页不含暂停/恢复/结束/开始对局/结束对局等实时控制按钮，空闲时不显示刚结束会话。
 - 无数据库 schema 变更；采集、回放、对比、录像同步、导出逻辑未改动。
+
+## 10. 独立打包与路径适配（v2.0-beta 之后，本地验证，未推送）
+
+- 新增 `tests/test_paths.py`（6 项）：源码模式、`GAMEPULSE_DATA_DIR` 覆盖、安装模式 `%LOCALAPPDATA%\GamePulse\data`、便携模式 `portable.flag`、`GAMEPULSE_PORTABLE=1`、无 LOCALAPPDATA 回退；全量 **`Ran 59 tests, OK`**。
+- 路径适配：`gamepulse/paths.py`（`RESOURCE_DIR`/`EXE_DIR`/`DATA_DIR` 分离）、`main.py`、`gamepulse/app.py`（冻结提权重启）、`gamepulse/ui/main_window.py`（图标资源）、`gamepulse/core/source_manager.py`（托管 HRM 路径）。
+- 独立构建环境：`E:\APP\心率投屏工具\GamePulse-build\venv`（Python 3.12.2 / PyInstaller 6.22.3 / PySide6-Essentials 6.12.1，不含 WebEngine/Addons/Pdf/Pillow），依赖清单 `requirements-build.txt`，spec `packaging/GamePulse.spec`。
+- 首次 onedir 打包（补回 `PySide6.QtOpenGL`/`QtOpenGLWidgets` 隐藏导入与 `pydoc` 标准库后）正常启动；打包运行时自检 `SMOKE_OK`（覆盖全部页面、对局/事件/锚点、复盘、多场对比、录像同步与回放、悬浮窗、PNG/CSV/JSON 导出）。
+- 真实 `dist/GamePulse/GamePulse.exe` 端到端（本地模拟 WS + 真实全局快捷键 F1/F11/F2 + 界面开始/结束）：`OPT_E2E_OK`，会话 `completed`、平均 93.2 BPM、39 有效点、2 事件、1 锚点 1 对局全部落库。
+- 模式/隔离/持久化：`PKG_MODES_OK`（安装模式、便携模式、双用户隔离、重启配置保留、160 个加载模块全部位于 dist 或 C:\Windows）。
+- BLE/WinRT：打包版实际以蓝牙地址启动，`connection_log` 记录 `BleakDeviceNotFoundError` 与自动重连（`BLE_OPT_OK`）；真实手表连接待人工实测。
+- 体积优化：约 141.0 MiB → **107.78 MiB（252 文件，du 109 MiB）**；移除 Qt 翻译、`opengl32sw.dll`、`Qt6Network.dll`、非必要 Qt 插件与非 win64 PortAudio 库；裁剪后重跑自检 `SMOKE_OK`、真实 exe E2E、模式/隔离、BLE、PNG/CSV/JSON 导出全部通过。
+- 待人工/后续：真实 BLE 手表采集、真实音频听感、全屏全局快捷键与 UAC 提权、文件对话框点击；主人稍后启用虚拟机做最终干净 Windows 验收。详见 `docs/PACKAGING.md`。
+
+## 11. 默认值调整、曲线误判断层修复、设置页防误触与 2.1-Beta / 2.1-PreReleases（2026-12-31，本地）
+
+- 默认值：赛前基线/赛后恢复默认 120 秒；时间锚点默认 F10；回放校准默认 **Ctrl+F10**。旧配置一次性迁移（基线/恢复 180→120、锚点 F11→F10、校准 Ctrl+F11→Ctrl+F10、低于 2×采样间隔的 gap_threshold_ms→3000、写入 `config_revision=3`），自定义值保留。软件设置页所有 `QSpinBox`/`QDoubleSpinBox`/`QSlider` 禁用鼠标滚轮修改数值。
+- 曲线断续根因：旧配置 `gap_threshold_ms=1000` 小于约 1Hz BLE 采样间隔（实测 0.84~1.26s），每次抖动都被记成“接收中断”，生成大量缺口阴影并打断曲线。修复：实际阈值 `max(配置值, 2×名义采样间隔)` 同时用于引擎缺口判定与复盘曲线；设置页阈值下限 2000ms 并加说明。真实旧会话副本验证：旧 1000ms 渲染 37 处 NaN 断线，新 3000ms 仅 2 处阶段边界。
+- 新增 `tests/test_config_gap.py`（7 项）与设置页禁滚轮测试，全量 **`Ran 67 tests, OK`**；源码冒烟 `SMOKE_OK`；打包版重打为 **2.1-PreReleases**（源码/构建版 **2.1-Beta**），打包自检 `SMOKE_OK`、真实 exe 端到端回归与旧配置副本迁移验证（详见 `docs/PACKAGING.md`）。

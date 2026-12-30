@@ -13,6 +13,7 @@ _TMP_ROOT = os.path.join(_ROOT, ".cache", "test_tmp")
 os.makedirs(_TMP_ROOT, exist_ok=True)
 sys.path.insert(0, _ROOT)
 
+from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from gamepulse.core.config import ConfigStore  # noqa: E402
@@ -67,6 +68,26 @@ class FakeApp:
 
     def open_review(self, sid, match_id=None):
         self.opened_review.append((sid, match_id))
+
+
+class SettingsNoWheelTests(unittest.TestCase):
+    def test_settings_numeric_widgets_ignore_wheel(self):
+        get_app()
+        from gamepulse.ui.pages.settings import (_NoWheelDoubleSpinBox, _NoWheelSlider,
+                                                 _NoWheelSpinBox)
+
+        class DummyWheelEvent:
+            def __init__(self):
+                self.ignored = False
+
+            def ignore(self):
+                self.ignored = True
+
+        for w in (_NoWheelSpinBox(), _NoWheelDoubleSpinBox(),
+                  _NoWheelSlider(Qt.Orientation.Horizontal)):
+            ev = DummyWheelEvent()
+            w.wheelEvent(ev)
+            self.assertTrue(ev.ignored, type(w).__name__)
 
 
 class RecentLabelTests(unittest.TestCase):

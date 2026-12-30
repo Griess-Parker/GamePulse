@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
 
 from ... import paths
 from ...core import exporter, stats as stats_mod, video_sync
+from ...core.config import effective_gap_threshold_ms
 from ...core.database import iso_utc
 from ..dialogs import MatchManagerDialog
 from .. import theme
@@ -605,7 +606,7 @@ class ReviewPage(QWidget):
                 events.append(ee)
             self.chart.set_data(samples, events, mode="gaming",
                                 show_events=self.show_events_cb.isChecked(), session=None,
-                                gap_threshold_ms=self.app.cfg.data.gap_threshold_ms)
+                                gap_threshold_ms=effective_gap_threshold_ms(self.app.cfg.data))
             self.chart.set_editable(self.edit_cb.isChecked())
             return
         base_ms = max([x["elapsed_ms"] for x in self._samples if x["phase"] == "baseline"
@@ -614,7 +615,7 @@ class ReviewPage(QWidget):
                       and x.get("elapsed_ms") is not None] or [0])
         self.chart.set_data(self._samples, self._events, mode=mode,
                             show_events=self.show_events_cb.isChecked(), session=self._session,
-                            gap_threshold_ms=self.app.cfg.data.gap_threshold_ms,
+                            gap_threshold_ms=effective_gap_threshold_ms(self.app.cfg.data),
                             baseline_duration_ms=max(base_ms, int(self._session.get("baseline_duration_ms") or 0)),
                             recovery_duration_ms=max(rec_ms, int(self._session.get("recovery_duration_ms") or 0)))
         editable = self.edit_cb.isChecked() and mode in ("all", "gaming")

@@ -14,9 +14,40 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QColorDialog, QComb
 
 from ... import paths
 from ...core.ble_client import BleClient
+from ...core.config import effective_gap_threshold_ms
 from ..widgets import Card, make_button
 
-APP_VERSION = "2.0-beta"
+class _NoWheelSpinBox(QSpinBox):
+    """禁用鼠标滚轮修改数值，避免在设置页滚动时误改参数。"""
+    def wheelEvent(self, event):  # noqa: N802
+        event.ignore()
+
+
+class _NoWheelDoubleSpinBox(QDoubleSpinBox):
+    def wheelEvent(self, event):  # noqa: N802
+        event.ignore()
+
+
+class _NoWheelSlider(QSlider):
+    def wheelEvent(self, event):  # noqa: N802
+        event.ignore()
+
+
+def _resolve_app_version() -> str:
+    """源码运行显示仓库版本；PyInstaller 冻结版读取打包的 VERSION（如 2.1-PreReleases）。"""
+    try:
+        if paths.FROZEN:
+            vf = paths.RESOURCE_DIR / "VERSION"
+            if vf.is_file():
+                v = vf.read_text(encoding="utf-8").strip()
+                if v:
+                    return v
+    except Exception:  # noqa: BLE001
+        pass
+    return "2.1-Beta"
+
+
+APP_VERSION = _resolve_app_version()
 
 
 class SettingsPage(QWidget):
@@ -139,7 +170,7 @@ class SettingsPage(QWidget):
         ov_row.addStretch(1)
         oform.addRow("", ov_row)
         size_row = QHBoxLayout()
-        self.overlay_size_spin = QSpinBox()
+        self.overlay_size_spin = _NoWheelSpinBox()
         self.overlay_size_spin.setRange(14, 96)
         self.overlay_size_spin.setSingleStep(2)
         self.overlay_size_spin.setSuffix(" px")
@@ -155,7 +186,7 @@ class SettingsPage(QWidget):
         size_row.addWidget(b_color)
         size_row.addSpacing(12)
         size_row.addWidget(QLabel("不透明度"))
-        self.overlay_opacity_slider = QSlider(Qt.Orientation.Horizontal)
+        self.overlay_opacity_slider = _NoWheelSlider(Qt.Orientation.Horizontal)
         self.overlay_opacity_slider.setRange(20, 100)
         self.overlay_opacity_slider.setFixedWidth(130)
         self.overlay_opacity_label = QLabel("85%")
@@ -210,11 +241,11 @@ class SettingsPage(QWidget):
         self.auto_cb = QCheckBox("启动软件时自动连接数据源")
         form.addRow("", self.auto_cb)
         rrow = QHBoxLayout()
-        self.rec_min = QDoubleSpinBox()
+        self.rec_min = _NoWheelDoubleSpinBox()
         self.rec_min.setRange(0.2, 60)
         self.rec_min.setSingleStep(0.5)
         self.rec_min.setSuffix(" 秒")
-        self.rec_max = QDoubleSpinBox()
+        self.rec_max = _NoWheelDoubleSpinBox()
         self.rec_max.setRange(0.2, 300)
         self.rec_max.setSingleStep(1)
         self.rec_max.setSuffix(" 秒")
@@ -224,30 +255,35 @@ class SettingsPage(QWidget):
         rrow.addWidget(self.rec_max)
         rrow.addStretch(1)
         form.addRow("断线重连退避", rrow)
-        self.baseline_spin = QSpinBox()
+        self.baseline_spin = _NoWheelSpinBox()
         self.baseline_spin.setRange(0, 3600)
         self.baseline_spin.setSuffix(" 秒")
         form.addRow("默认赛前基线时长", self.baseline_spin)
-        self.recovery_spin = QSpinBox()
+        self.recovery_spin = _NoWheelSpinBox()
         self.recovery_spin.setRange(0, 3600)
         self.recovery_spin.setSuffix(" 秒")
         form.addRow("默认赛后恢复时长", self.recovery_spin)
-        self.gap_spin = QSpinBox()
-        self.gap_spin.setRange(500, 60000)
+        self.gap_spin = _NoWheelSpinBox()
+        self.gap_spin.setRange(2000, 60000)
         self.gap_spin.setSingleStep(500)
         self.gap_spin.setSuffix(" ms")
+        self.gap_spin.setToolTip("实际判定阈值不低于 2×名义采样间隔；约 1Hz 采样建议使用默认 3000 ms，避免采样抖动被误判为中断。")
         form.addRow("数据中断判定阈值", self.gap_spin)
-        self.interval_spin = QSpinBox()
+        gap_hint = QLabel("实际中断阈值不低于 2×名义采样间隔（约 1Hz 采样抖动不会被误判为数据中断）。")
+        gap_hint.setObjectName("muted")
+        gap_hint.setWordWrap(True)
+        form.addRow("", gap_hint)
+        self.interval_spin = _NoWheelSpinBox()
         self.interval_spin.setRange(100, 10000)
         self.interval_spin.setSingleStep(100)
         self.interval_spin.setSuffix(" ms")
         form.addRow("名义采样间隔（计算缺失比例）", self.interval_spin)
-        self.buffer_spin = QSpinBox()
+        self.buffer_spin = _NoWheelSpinBox()
         self.buffer_spin.setRange(10, 200)
         self.buffer_spin.setSingleStep(10)
         self.buffer_spin.setSuffix(" ms")
         form.addRow("音效输出缓冲（重启后生效）", self.buffer_spin)
-        self.test_sec_spin = QSpinBox()
+        self.test_sec_spin = _NoWheelSpinBox()
         self.test_sec_spin.setRange(0, 30)
         self.test_sec_spin.setSuffix(" 秒")
         form.addRow("音效录制测试默认倒计时", self.test_sec_spin)
@@ -330,7 +366,7 @@ class SettingsPage(QWidget):
         self.rec_max.setValue(float(c.reconnect_max_seconds))
         self.baseline_spin.setValue(int(c.baseline_seconds))
         self.recovery_spin.setValue(int(c.recovery_seconds))
-        self.gap_spin.setValue(int(c.gap_threshold_ms))
+        self.gap_spin.setValue(int(effective_gap_threshold_ms(c)))
         self.interval_spin.setValue(int(c.expected_interval_ms))
         self.buffer_spin.setValue(int(c.audio_buffer_ms))
         self.test_sec_spin.setValue(int(c.sound_test_seconds))

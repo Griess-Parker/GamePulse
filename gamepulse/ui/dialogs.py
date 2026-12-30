@@ -24,7 +24,7 @@ from .widgets import make_button
 
 class StartSessionDialog(QDialog):
     def __init__(self, parent, profiles: list[dict], default_profile_id: Optional[int],
-                 default_baseline: int = 180, default_recovery: int = 180):
+                 default_baseline: int = 120, default_recovery: int = 120):
         super().__init__(parent)
         self.setWindowTitle("开始记录新会话")
         self.setMinimumWidth(440)
@@ -106,7 +106,7 @@ class StartSessionDialog(QDialog):
 
 
 class EndSessionDialog(QDialog):
-    def __init__(self, parent, summary_text: str, default_recovery: int = 180):
+    def __init__(self, parent, summary_text: str, default_recovery: int = 120):
         super().__init__(parent)
         self.setWindowTitle("结束游戏记录")
         self.setMinimumWidth(420)
@@ -124,7 +124,7 @@ class EndSessionDialog(QDialog):
         self.spin = QSpinBox()
         self.spin.setRange(10, 3600)
         self.spin.setSuffix(" 秒")
-        self.spin.setValue(max(10, int(default_recovery or 180)))
+        self.spin.setValue(max(10, int(default_recovery or 120)))
         row.addWidget(self.spin)
         row.addStretch(1)
         lay.addLayout(row)

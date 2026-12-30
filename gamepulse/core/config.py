@@ -18,9 +18,9 @@ class AppConfig:
     auto_connect: bool = True
     reconnect_min_seconds: float = 1.0
     reconnect_max_seconds: float = 10.0
-    baseline_seconds: int = 180          # 赛前基线默认时长，0 表示跳过
-    recovery_seconds: int = 180          # 赛后恢复默认时长
-    gap_threshold_ms: int = 3000         # 相邻有效采样间隔超过该值视为数据中断
+    baseline_seconds: int = 120          # 赛前基线默认时长，0 表示跳过
+    recovery_seconds: int = 120          # 赛后恢复默认时长
+    gap_threshold_ms: int = 3000         # 相邻有效采样间隔超过 max(该值, 2×名义采样间隔) 视为数据中断
     expected_interval_ms: int = 1000     # 用于计算缺失比例的名义采样间隔
     audio_device: str = ""               # 空字符串 = 系统默认输出设备
     audio_buffer_ms: int = 40            # 低延迟音频缓冲
@@ -41,8 +41,8 @@ class AppConfig:
     # ---- 多场对比 ----
     compare_threshold_bpm: int = 140       # 对比指标“高于阈值持续时间”的心率阈值
     # ---- 录像同步（Steam 时间轴锚点） ----
-    sync_anchor_hotkey: str = "f11"        # 记录阶段创建同步锚点（旁听不拦截，Steam 仍收到 F11）
-    sync_calibrate_hotkey: str = "ctrl+f11"  # 回放阶段校准快捷键（避免向 Steam 添加新标记）
+    sync_anchor_hotkey: str = "f10"        # 记录阶段创建同步锚点（旁听不拦截，Steam 标记仍看 Steam 设置）
+    sync_calibrate_hotkey: str = "ctrl+f10"  # 回放阶段校准快捷键（避免向 Steam 添加新标记）
     sync_missing_after_ms: int = 3000      # 回放时最近有效采样超过该时长即显示“数据缺失”
     sync_countdown_seconds: int = 5          # 点击开始播放后悬浮窗绿色倒计时秒数（0 = 立即开始）
     sync_anchor_sound_enabled: bool = True   # 创建锚点时播放提示音
@@ -59,6 +59,25 @@ class AppConfig:
     overlay_format: str = "❤ {bpm}"       # 可用占位符：{bpm} {phase} {time} {game}
     overlay_show_extra: bool = True       # 第二行显示状态说明（可关闭）
     overlay_extra_mode: str = "text"      # text=文字说明（阶段·时间·游戏）；icon=简化图标（图标+时间，赛前/赛后为倒计时）
+    # ---- 配置版本（用于一次性默认值迁移）----
+    config_revision: int = 3
+
+
+GAP_THRESHOLD_FACTOR = 2  # 实际中断阈值下限 = 名义采样间隔 × 该系数（避免 ~1Hz 采样抖动被误判为中断）
+DEFAULT_GAP_THRESHOLD_MS = 3000
+
+
+def effective_gap_threshold_ms(cfg: Any) -> int:
+    """实际中断判定阈值：不低于 max(配置值, 2×名义采样间隔)。"""
+    try:
+        expected = int(getattr(cfg, "expected_interval_ms", 1000) or 1000)
+    except (TypeError, ValueError):
+        expected = 1000
+    try:
+        configured = int(getattr(cfg, "gap_threshold_ms", 0) or 0)
+    except (TypeError, ValueError):
+        configured = 0
+    return max(configured, expected * GAP_THRESHOLD_FACTOR)
 
 
 class ConfigStore:
@@ -76,7 +95,45 @@ class ConfigStore:
                 merged = {k: v for k, v in raw.items() if k in known}
                 base = asdict(AppConfig())
                 base.update(merged)
+                # 一次性默认值迁移（旧配置无 config_revision 或 < 2）：
+                # - 旧默认 180 秒基线/恢复 → 新默认 120 秒（仅当值仍是旧默认时）
+                # - 旧默认 F11 锚点 → 新默认 F10（仅当值仍是旧默认/为空时；自定义按键保留）
+                # - 中断阈值低于 2×名义采样间隔会导致 1Hz 采样抖动被误判为中断 → 恢复 3000ms
+                try:
+                    rev = int(raw.get("config_revision", 1) or 1)
+                except (TypeError, ValueError):
+                    rev = 1
+                migrated = rev < 2
+                if migrated:
+                    if int(base.get("baseline_seconds", 0) or 0) == 180:
+                        base["baseline_seconds"] = 120
+                    if int(base.get("recovery_seconds", 0) or 0) == 180:
+                        base["recovery_seconds"] = 120
+                    hk = str(base.get("sync_anchor_hotkey") or "").strip().lower()
+                    if hk in ("", "f11"):
+                        base["sync_anchor_hotkey"] = "f10"
+                    exp = int(base.get("expected_interval_ms") or 1000)
+                    try:
+                        gap_v = int(base.get("gap_threshold_ms") or 0)
+                    except (TypeError, ValueError):
+                        gap_v = 0
+                    if gap_v < exp * GAP_THRESHOLD_FACTOR:
+                        base["gap_threshold_ms"] = DEFAULT_GAP_THRESHOLD_MS
+                    base["config_revision"] = 2
+                    rev = 2
+                # revision 3：旧默认回放校准 Ctrl+F11 → Ctrl+F10（自定义值保留）
+                if rev < 3:
+                    cal = str(base.get("sync_calibrate_hotkey") or "").strip().lower()
+                    if cal in ("", "ctrl+f11"):
+                        base["sync_calibrate_hotkey"] = "ctrl+f10"
+                    base["config_revision"] = 3
+                    migrated = True
                 self._data = AppConfig(**base)
+                if migrated and self.path.exists():
+                    try:
+                        self.save()
+                    except Exception:  # noqa: BLE001
+                        log.exception("config migration save failed")
             except Exception as exc:  # noqa: BLE001
                 log.warning("config load failed, using defaults: %s", exc)
                 backup = self.path.with_suffix(".broken.json")

@@ -285,7 +285,7 @@ class EventsPage(QWidget):
         c = self.app.cfg.data
         special_msgs = find_special_conflicts(
             self._draft,
-            {"anchor": c.sync_anchor_hotkey or "f11", "calibrate": c.sync_calibrate_hotkey or "ctrl+f11"})
+            {"anchor": c.sync_anchor_hotkey or "f10", "calibrate": c.sync_calibrate_hotkey or "ctrl+f10"})
         if special_msgs:
             prefix = "　" if self.conflict_label.text() else ""
             self.conflict_label.setText(self.conflict_label.text() + prefix + "⚠ " + "；".join(special_msgs) + "。")
