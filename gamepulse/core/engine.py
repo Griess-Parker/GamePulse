@@ -407,6 +407,8 @@ class RecordEngine:
             "heart_rate": self._latest_valid_bpm,
             "source": source if source in ("hotkey", "manual") else "hotkey",
             "anchor_no": anchor["anchor_no"],
+            "match_id": anchor.get("match_id"),
+            "match_no": self._active_match.get("match_no"),
             "is_anchor": True,
         }
         self._recent_anchors.append(recent)
@@ -509,7 +511,8 @@ class RecordEngine:
     # ================= 事件 =================
     def _record_event(self, et: dict, uid: str, mono: float, utc: float,
                       sound_requested: bool, source: str,
-                      match_id: Optional[str] = None) -> None:
+                      match_id: Optional[str] = None,
+                      match_no: Optional[int] = None) -> None:
         elapsed = self._gaming_elapsed_ms(mono)
         ev = {
             "id": uid,
@@ -538,7 +541,7 @@ class RecordEngine:
         self._events_recent.append({
             "id": uid, "name": ev["event_name_snapshot"], "elapsed_ms": elapsed,
             "epoch": utc, "color": ev["color_snapshot"], "heart_rate": ev["heart_rate"],
-            "source": source, "match_id": match_id,
+            "source": source, "match_id": match_id, "match_no": match_no,
         })
         if len(self._events_recent) > 30:
             self._events_recent = self._events_recent[-30:]
@@ -550,7 +553,9 @@ class RecordEngine:
             log.info("event ignored, phase=%s", self._phase)
             return
         match_id = self._active_match["id"] if self._active_match else None
-        self._record_event(et, uid, mono, utc, sound_requested, source, match_id=match_id)
+        match_no = self._active_match.get("match_no") if self._active_match else None
+        self._record_event(et, uid, mono, utc, sound_requested, source,
+                           match_id=match_id, match_no=match_no)
 
     def _on_bound_action(self, et: dict, uid: str, mono_ns: int, utc: float,
                          sound_requested: bool, source: str) -> None:
@@ -570,16 +575,20 @@ class RecordEngine:
             if not res or not res.get("ok"):
                 return
             self._record_event(et, uid, mono, utc, sound_requested, source,
-                               match_id=res["match"]["id"])
+                               match_id=res["match"]["id"],
+                               match_no=res["match"].get("match_no"))
         elif func == "match_end":
             res = self._do_end_match(mono_ns, utc)
             if not res or not res.get("ok"):
                 return
             self._record_event(et, uid, mono, utc, sound_requested, source,
-                               match_id=res["match"]["id"])
+                               match_id=res["match"]["id"],
+                               match_no=res["match"].get("match_no"))
         else:
             match_id = self._active_match["id"] if self._active_match else None
-            self._record_event(et, uid, mono, utc, sound_requested, source, match_id=match_id)
+            match_no = self._active_match.get("match_no") if self._active_match else None
+            self._record_event(et, uid, mono, utc, sound_requested, source,
+                               match_id=match_id, match_no=match_no)
 
     def _on_sound_started(self, uid: str, mono: float, utc: float) -> None:
         ev = self.db.get_event(uid)
@@ -798,13 +807,15 @@ class RecordEngine:
         self.db.update_session(sid, status="paused", duration_ms=self._active_acc_ms)
         self.db.add_connection_log("session_recovered_resume", sid)
 
-        # 恢复最近事件列表
+        # 恢复最近事件列表（带对局归属，供首页标注）
+        match_nos = {m["id"]: m.get("match_no") for m in self.db.list_matches_asc(sid)}
         recent = []
         for ev in self.db.list_events(sid)[-30:]:
             recent.append({"id": ev["id"], "name": ev["event_name_snapshot"],
                            "elapsed_ms": ev["elapsed_ms"], "epoch": ev["timestamp_epoch"],
                            "color": ev["color_snapshot"], "heart_rate": ev["heart_rate"],
-                           "source": ev["source"]})
+                           "source": ev["source"], "match_id": ev.get("match_id"),
+                           "match_no": match_nos.get(ev.get("match_id"))})
         self._events_recent = recent
         # 恢复已创建的同步锚点（首页事件记录展示）
         anchor_recent = []
@@ -813,7 +824,8 @@ class RecordEngine:
                 "id": a["id"], "name": f"同步锚点 #{a['anchor_no']}",
                 "elapsed_ms": a.get("session_elapsed_ms"), "epoch": a.get("wall_clock_epoch") or 0.0,
                 "color": "#B388FF", "heart_rate": None, "source": "hotkey",
-                "anchor_no": a.get("anchor_no"), "is_anchor": True,
+                "anchor_no": a.get("anchor_no"), "match_id": a.get("match_id"),
+                "match_no": match_nos.get(a.get("match_id")), "is_anchor": True,
             })
         self._recent_anchors = anchor_recent
         # 恢复实时曲线

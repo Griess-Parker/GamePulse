@@ -205,6 +205,7 @@ class HomePage(QWidget):
         recent_card = Card("最近事件 / 锚点")
         self.recent_list = QListWidget()
         self.recent_list.setMinimumHeight(150)
+        self.recent_list.setWordWrap(False)
         recent_card.vbox.addWidget(self.recent_list)
         bottom.addWidget(recent_card, 4)
         lay.addLayout(bottom, 1)
@@ -577,16 +578,43 @@ class HomePage(QWidget):
         if sig != self._last_event_sig:
             self._last_event_sig = sig
             self.recent_list.clear()
-            for ev in reversed(recent_items[-30:]):
-                ts = datetime.fromtimestamp(ev["epoch"]).strftime("%H:%M:%S")
-                hr = ev.get("heart_rate")
-                src = "按键" if ev.get("source") == "hotkey" else "手动"
-                item = QListWidgetItem(f"{ts}  {ev['name']}  {hr if hr is not None else '--'} BPM  [{src}]")
-                item.setForeground(QColor("#B388FF") if ev.get("is_anchor") else QColor("#ffffff"))
+            ordered = list(reversed(recent_items[-30:]))
+            if not ordered:
+                empty = QListWidgetItem("暂无事件，按快捷键或点击上方按钮记录")
+                empty.setForeground(QColor(theme.MUTED))
+                empty.setFlags(Qt.ItemFlag.NoItemFlags)
+                self.recent_list.addItem(empty)
+            for ev in ordered:
+                item = QListWidgetItem(self._recent_item_text(ev))
+                is_anchor = bool(ev.get("is_anchor"))
+                has_match = bool(ev.get("match_no"))
+                if is_anchor:
+                    item.setForeground(QColor(theme.PURPLE))
+                elif has_match:
+                    item.setForeground(QColor("#ffffff"))
+                else:
+                    item.setForeground(QColor(theme.YELLOW))
+                item.setToolTip("同步锚点 · 归属：" + (f"对局 #{ev.get('match_no')}" if has_match else "会话")
+                                if is_anchor else
+                                "事件 · 归属：" + (f"对局 #{ev.get('match_no')}" if has_match else "会话（不属于具体对局）"))
                 self.recent_list.addItem(item)
         self.spark_info.setText(
             "仅在游戏记录阶段绘制" if phase != "gaming"
             else f"近期采样 {len(st.live_points)} 点 · 最新 {st.latest_valid_bpm or '--'} BPM")
+
+    @staticmethod
+    def _recent_item_text(ev: dict) -> str:
+        ts = datetime.fromtimestamp(ev["epoch"]).strftime("%H:%M:%S")
+        hr = ev.get("heart_rate")
+        hr_txt = f"{hr} BPM" if hr is not None else "-- BPM"
+        src = "按键" if ev.get("source") == "hotkey" else "手动"
+        match_no = ev.get("match_no")
+        if ev.get("is_anchor"):
+            owner = (f"对局 #{match_no} · 锚点 #{ev.get('anchor_no')}"
+                     if match_no else f"会话锚点 #{ev.get('anchor_no')}")
+            return f"{ts}  [{owner}]  {hr_txt}  [{src}]"
+        owner = f"对局 #{match_no}" if match_no else "会话"
+        return f"{ts}  [{owner}]  {ev['name']}  {hr_txt}  [{src}]"
 
     def _refresh_spark(self) -> None:
         st = self.app.engine.snapshot()

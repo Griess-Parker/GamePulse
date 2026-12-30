@@ -392,6 +392,14 @@ class ReviewPage(QWidget):
             self.session_combo.setCurrentIndex(idx)
             self.load_session(sid)
 
+    def select_match(self, mid: str) -> None:
+        """在当前已加载会话中切换到指定对局的曲线视角。"""
+        idx = self.view_combo.findData(f"match:{mid}")
+        if idx >= 0:
+            self.view_combo.setCurrentIndex(idx)
+            if self.view_combo.currentIndex() == idx:
+                self._refresh_view()
+
     def _combo_changed(self) -> None:
         sid = self.session_combo.currentData()
         if sid:

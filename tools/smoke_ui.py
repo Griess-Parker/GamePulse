@@ -250,9 +250,12 @@ assert p_home._anchor_button is not None and "F11" in p_home._anchor_button.text
 _st = ctl.engine.snapshot()
 assert len(_st.recent_anchors) >= 1, _st.recent_anchors
 assert p_home.recent_list.count() >= 1
-assert any("同步锚点" in p_home.recent_list.item(i).text()
-           for i in range(p_home.recent_list.count()))
-print("home anchor button/recent ok")
+_recent_texts = [p_home.recent_list.item(i).text() for i in range(p_home.recent_list.count())]
+assert any("锚点 #1" in x for x in _recent_texts), _recent_texts
+assert any(("[对局 #1 · 锚点 #" in x) for x in _recent_texts), _recent_texts
+assert any(("[对局 #1]" in x and "锚点" not in x) for x in _recent_texts), _recent_texts
+assert any(("[会话]" in x) for x in _recent_texts), _recent_texts
+print("home anchor button/recent ok:", _recent_texts[:3])
 shot(win, "02_home_gaming.png")
 # 悬浮窗冒烟检查（显示/锁定/抓图/隐藏）
 ctl.set_overlay_enabled(True)
@@ -294,7 +297,47 @@ app.processEvents()
 assert not ov.isVisible()
 win.navigate("session")
 app.processEvents()
+sp = win.pages["session"]
+sp.refresh()
+app.processEvents()
+assert sp._active is True
+assert sp.match_table.rowCount() == 1, sp.match_table.rowCount()
+assert sp.match_table.item(0, 5).text() == "进行中"
+assert sp.event_table.rowCount() == 3, sp.event_table.rowCount()
+_eidx = sp.event_filter_combo.findData("session")
+assert _eidx >= 0
+sp.event_filter_combo.setCurrentIndex(_eidx)
+app.processEvents()
+sp.refresh()
+app.processEvents()
+assert sp.event_table.rowCount() == 2, sp.event_table.rowCount()
+assert all(sp.event_table.item(r, 2).text() == "会话" for r in range(2))
+_allidx = sp.event_filter_combo.findData("all")
+sp.event_filter_combo.setCurrentIndex(_allidx)
+app.processEvents()
+sp.refresh()
+app.processEvents()
+assert any(sp.event_table.item(r, 2).text() == "对局 #1" for r in range(sp.event_table.rowCount()))
+_tl_types = [sp.timeline_table.item(r, 1).text() for r in range(sp.timeline_table.rowCount())]
+for _need in ("阶段", "对局", "事件", "锚点"):
+    assert _need in _tl_types, _tl_types
+for _b in ("btn_pause", "btn_resume", "btn_end", "btn_match_start", "btn_match_end"):
+    assert not hasattr(sp, _b), _b
+assert sp.stat_cards["avg"].value_label.text() != "--", sp.stat_cards["avg"].value_label.text()
+sp.match_table.selectRow(0)
+app.processEvents()
+assert sp.match_note_edit.isEnabled()
+sp.match_note_edit.setText("冒烟对局备注")
+sp._save_match_note()
+app.processEvents()
+_am = ctl.engine.snapshot().active_match
+assert ctl.db.get_match(_am["id"])["note"] == "冒烟对局备注"
 shot(win, "03_session_gaming.png")
+sp._review_match()
+app.processEvents()
+_rp0 = win.pages["review"]
+assert _rp0._selected_match() and _rp0._selected_match()["id"] == _am["id"], "review did not select match"
+print("session workbench ok: matches=1 events=3 timeline=", _tl_types, "stats avg=", sp.stat_cards["avg"].value_label.text())
 # 审核页面（历史数据）
 win.navigate("review", session_id=sid1)
 app.processEvents()
@@ -568,7 +611,21 @@ time.sleep(1.4)
 st = ctl.engine.snapshot()
 assert st.phase == "idle", st.phase
 print("session finalized:", st.last_session_summary.get("session_id"))
-win.navigate("review", session_id=st.last_session_summary["session_id"])
+# 空闲时当前会话页为空状态，不展示已保存会话（避免与历史记录/单场复盘重复）
+win.navigate("session")
+app.processEvents()
+_sp_idle = win.pages["session"]
+_sp_idle.refresh()
+app.processEvents()
+assert _sp_idle._active is False, _sp_idle._active
+assert _sp_idle.game_label.text() == "当前没有进行中的会话"
+assert _sp_idle.match_table.rowCount() == 0 and _sp_idle.timeline_table.rowCount() == 0
+assert _sp_idle.event_table.rowCount() == 0
+assert not _sp_idle.notes_edit.isEnabled()
+assert not _sp_idle.btn_manage.isEnabled() and not _sp_idle.btn_review.isEnabled()
+shot(win, "03b_session_idle.png")
+print("session idle empty ok")
+win.navigate("review", session_id=st.last_session_summary.get("session_id"))
 app.processEvents()
 shot(win, "15_review_new_session.png")
 ctl.emit_change("sessions")

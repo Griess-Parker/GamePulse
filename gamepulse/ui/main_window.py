@@ -135,6 +135,8 @@ class MainWindow(QMainWindow):
         self.stack.setCurrentWidget(page)
         if key == "review" and kw.get("session_id"):
             page.select_session(kw["session_id"])
+            if kw.get("match_id"):
+                page.select_match(kw["match_id"])
         elif key == "events" and kw.get("profile_id") is not None:
             page.select_profile(int(kw["profile_id"]))
         elif key == "compare":

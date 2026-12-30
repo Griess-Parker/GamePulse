@@ -16,7 +16,7 @@ from ... import paths
 from ...core.ble_client import BleClient
 from ..widgets import Card, make_button
 
-APP_VERSION = "1.3-beta"
+APP_VERSION = "2.0-beta"
 
 
 class SettingsPage(QWidget):

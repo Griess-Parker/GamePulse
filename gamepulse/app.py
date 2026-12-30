@@ -269,9 +269,9 @@ class AppController:
         if self.main_window is not None:
             self.main_window.navigate(key, **kw)
 
-    def open_review(self, sid: str) -> None:
+    def open_review(self, sid: str, match_id: Optional[str] = None) -> None:
         if self.main_window is not None:
-            self.main_window.navigate("review", session_id=sid)
+            self.main_window.navigate("review", session_id=sid, match_id=match_id)
 
     # ---------------- 关闭 ----------------
     def shutdown(self) -> None:
