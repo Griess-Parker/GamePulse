@@ -20,6 +20,7 @@ from .pages.review import ReviewPage
 from .pages.session import SessionPage
 from .pages.settings import APP_VERSION, SettingsPage
 from .pages.sounds import SoundsPage
+from .pages.sync import SyncPage
 from .widgets import fmt_duration
 
 log = logging.getLogger(__name__)
@@ -30,6 +31,7 @@ NAV_ITEMS = [
     ("history", "历史记录"),
     ("review", "单场复盘"),
     ("compare", "多场对比"),
+    ("sync", "录像同步"),
     ("profiles", "游戏配置"),
     ("events", "事件管理"),
     ("sounds", "音效管理"),
@@ -99,6 +101,7 @@ class MainWindow(QMainWindow):
             "history": HistoryPage(self.app),
             "review": ReviewPage(self.app),
             "compare": ComparePage(self.app),
+            "sync": SyncPage(self.app),
             "profiles": ProfilesPage(self.app),
             "events": EventsPage(self.app),
             "sounds": SoundsPage(self.app),
@@ -133,12 +136,28 @@ class MainWindow(QMainWindow):
             page.select_profile(int(kw["profile_id"]))
         elif key == "compare":
             page.reload()
+        elif key == "sync":
+            page.refresh_sessions(keep=True)
+            page._sync_overlay_btn()
         elif key == "home":
             page.reload_events()
 
     # ---------------- 状态栏 ----------------
     def _refresh_status(self) -> None:
         st = self.app.engine.snapshot()
+        pb = self.app.playback.snapshot()
+        if pb.engaged:
+            bpm = "--" if (pb.missing or pb.bpm is None) else str(pb.bpm)
+            left = f"  {pb.phase_label} · 心率 {bpm} BPM · {fmt_duration(pb.elapsed_ms)}"
+            if pb.game_name:
+                left += f" · {pb.game_name}"
+            if pb.missing:
+                left += " · 数据缺失"
+            if st.phase != "idle":
+                left += " · 实时采集仍在后台运行"
+            self.status_left.setText(left)
+            self._update_recovery_reminder()
+            return
         label = self.app.source_label()
         ws_txt = {"connected": f"{label} 已连接", "connecting": f"{label} 连接中", "reconnecting": f"{label} 重连中",
                   "disconnected": f"{label} 未连接"}.get(st.ws_state, st.ws_state)

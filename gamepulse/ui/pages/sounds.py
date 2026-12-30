@@ -193,7 +193,7 @@ class SoundsPage(QWidget):
 
     def _regen(self) -> None:
         r = QMessageBox.question(self, "恢复默认音效",
-                                 "将用内置音色覆盖 sounds 目录中的 5 个默认音效文件，继续吗？\n（自定义添加的其他 wav 文件不受影响）",
+                                 f"将用内置音色覆盖 sounds 目录中的 {len(DEFAULT_SOUND_FILES)} 个默认音效文件，继续吗？\n（自定义添加的其他 wav 文件不受影响）",
                                  QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
         if r != QMessageBox.StandardButton.Yes:
             return

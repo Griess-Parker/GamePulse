@@ -25,7 +25,7 @@ from .. import paths
 log = logging.getLogger(__name__)
 
 STREAM_SR = 48000
-DEFAULT_SOUND_FILES = ("kill.wav", "death.wav", "highlight.wav", "danger.wav", "mark.wav")
+DEFAULT_SOUND_FILES = ("kill.wav", "death.wav", "highlight.wav", "danger.wav", "mark.wav", "anchor.wav")
 
 
 # ---------------------------------------------------------------- 默认音效
@@ -61,6 +61,9 @@ def build_default_sounds() -> dict[str, np.ndarray]:
                                       _silence(0.03), _tone(660, 0.08, 0.6)]),
         # 标记：短促点击音
         "mark.wav": _tone(1000, 0.07, 0.6, decay=10.0),
+        # 录像同步锚点：双音提示（与普通事件音效区分）
+        "anchor.wav": np.concatenate([_tone(880.0, 0.06, 0.55), _silence(0.02),
+                                      _tone(1318.5, 0.12, 0.6, decay=5.0)]),
     }
 
 

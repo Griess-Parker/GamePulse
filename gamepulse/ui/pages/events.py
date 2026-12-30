@@ -11,7 +11,8 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHBoxLayout, QHeaderView, QLabel,
                                QMessageBox, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
-from ...core.hotkeys import find_conflicts, is_valid_hotkey, normalize_hotkey
+from ...core.hotkeys import (find_conflicts, find_special_conflicts, is_valid_hotkey,
+                             normalize_hotkey)
 from ..dialogs import EventEditDialog
 from ..widgets import make_button
 
@@ -235,6 +236,13 @@ class EventsPage(QWidget):
         missing = [et["name"] for et in self._draft if et.get("enabled") and not (et.get("hotkey") or "").strip()]
         if missing:
             self.conflict_label.setText(self.conflict_label.text() + f"　无快捷键事件（仅可手动点击触发）：{'、'.join(missing)}")
+        c = self.app.cfg.data
+        special_msgs = find_special_conflicts(
+            self._draft,
+            {"anchor": c.sync_anchor_hotkey or "f11", "calibrate": c.sync_calibrate_hotkey or "ctrl+f11"})
+        if special_msgs:
+            prefix = "　" if self.conflict_label.text() else ""
+            self.conflict_label.setText(self.conflict_label.text() + prefix + "⚠ " + "；".join(special_msgs) + "。")
 
     def _update_dirty_ui(self) -> None:
         self.btn_save.setEnabled(self._dirty and self._pid is not None)

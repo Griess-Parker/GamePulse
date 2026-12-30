@@ -16,7 +16,7 @@ from ... import paths
 from ...core.ble_client import BleClient
 from ..widgets import Card, make_button
 
-APP_VERSION = "1.1-beta"
+APP_VERSION = "1.2-beta"
 
 
 class SettingsPage(QWidget):
@@ -290,7 +290,7 @@ class SettingsPage(QWidget):
         b_ref.clicked.connect(self._reload_logs)
         lr.addWidget(b_ref)
         lr.addStretch(1)
-        about = QLabel(f"GamePulse v{APP_VERSION} · 本地运行 · 离线优先 · 录像同步接口已预留")
+        about = QLabel(f"GamePulse v{APP_VERSION} · 本地运行 · 离线优先 · Steam 录像时间轴同步已支持")
         about.setObjectName("muted")
         lr.addWidget(about)
         log_card.vbox.addLayout(lr)

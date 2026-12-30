@@ -4,11 +4,13 @@ from __future__ import annotations
 from datetime import datetime
 
 from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QComboBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QMessageBox, QProgressBar,
                                QPushButton, QVBoxLayout, QWidget)
 
 from ...core.engine import PHASE_IDLE, fire_event
+from ...core.hotkeys import normalize_hotkey
 from .. import theme
 from ..dialogs import EndSessionDialog, StartSessionDialog
 from ..widgets import Card, LiveSpark, Pill, fmt_duration, make_button
@@ -29,6 +31,8 @@ class HomePage(QWidget):
         self._spark_timer.start(300)
         self.app.subscribe("profiles", self.reload_events)
         self.app.subscribe("events", self.reload_events)
+        self.app.subscribe("profile_active", self.reload_events)
+        self.app.subscribe("sync_settings", self.reload_events)
         self.app.subscribe("source", self._on_source_changed)
         self.app.subscribe("overlay", self._sync_overlay_button)
         self._load_source_mode()
@@ -186,7 +190,7 @@ class HomePage(QWidget):
         spark_card.vbox.addWidget(self.spark_info)
         bottom.addWidget(spark_card, 6)
 
-        recent_card = Card("最近事件")
+        recent_card = Card("最近事件 / 锚点")
         self.recent_list = QListWidget()
         self.recent_list.setMinimumHeight(150)
         recent_card.vbox.addWidget(self.recent_list)
@@ -296,18 +300,8 @@ class HomePage(QWidget):
         old.deleteLater()
         self._event_buttons: list[tuple[QPushButton, dict]] = []
         row = col = 0
-        for et in ets:
-            if not et.get("enabled"):
-                continue
-            hk = (et.get("hotkey") or "").upper()
-            text = et["name"] + (f"  [{hk}]" if hk else "")
-            b = QPushButton(text)
-            b.setObjectName("eventBtn")
-            color = et.get("color") or theme.ACCENT
-            from PySide6.QtGui import QColor
-            qc = QColor(color)
-            if not qc.isValid():
-                qc = QColor(theme.ACCENT)
+
+        def style_event_button(b: QPushButton, qc: QColor) -> None:
             # QSS 不支持半透明混色，用实色混合（事件色 × 透明度 + 卡片底色）
             def blend(alpha: float) -> str:
                 r_ = int(qc.red() * alpha + 22 * (1 - alpha))
@@ -318,6 +312,18 @@ class HomePage(QWidget):
                 f"QPushButton#eventBtn {{ background: {blend(0.18)}; border: 1px solid {qc.name()}; color: #ffffff; }}"
                 f"QPushButton#eventBtn:hover {{ background: {blend(0.34)}; }}"
                 f"QPushButton#eventBtn:pressed {{ background: {blend(0.52)}; }}")
+
+        for et in ets:
+            if not et.get("enabled"):
+                continue
+            hk = (et.get("hotkey") or "").upper()
+            text = et["name"] + (f"  [{hk}]" if hk else "")
+            b = QPushButton(text)
+            b.setObjectName("eventBtn")
+            qc = QColor(et.get("color") or theme.ACCENT)
+            if not qc.isValid():
+                qc = QColor(theme.ACCENT)
+            style_event_button(b, qc)
             b.clicked.connect(lambda _=False, e=et: self._manual_event(e))
             self.events_grid.addWidget(b, row, col)
             self._event_buttons.append((b, et))
@@ -328,13 +334,34 @@ class HomePage(QWidget):
         if not any(et.get("enabled") for et in ets):
             empty = QLabel("该配置暂无启用的事件，请到“事件管理”中添加。")
             empty.setObjectName("muted")
-            self.events_grid.addWidget(empty, 0, 0)
+            self.events_grid.addWidget(empty, row, col)
+            col += 1
+            if col >= 2:
+                col = 0
+                row += 1
+
+        # 全局同步锚点按钮：与游戏配置无关，始终显示在事件按钮末尾
+        c = self.app.cfg.data
+        anchor_hk = normalize_hotkey(c.sync_anchor_hotkey or "f11")
+        anchor_text = "时间锚点" + (f"  [{anchor_hk.upper()}]" if anchor_hk else "")
+        ab = QPushButton(anchor_text)
+        ab.setObjectName("eventBtn")
+        style_event_button(ab, QColor("#B388FF"))
+        ab.setToolTip(
+            f"创建同步锚点（快捷键 {anchor_hk.upper() or '未设置'}；可在“录像同步 → 按键设置”中修改）\n"
+            f"GP 只创建自己的锚点，Steam 标记请以 Steam 界面为准")
+        ab.clicked.connect(lambda: self._manual_anchor())
+        self.events_grid.addWidget(ab, row, col)
+        self._anchor_button = ab
 
     def _manual_event(self, et: dict) -> None:
         if self.app.engine.snapshot().phase != "gaming":
             self.msg_label.setText("只有游戏记录阶段才能标记事件（赛前基线与恢复期不记录事件）")
             return
         fire_event(self.app.engine, self.app.audio, et, "manual")
+
+    def _manual_anchor(self) -> None:
+        self.app.request_anchor(source="manual")
 
     # ---------------- 会话操作 ----------------
     def _start_session(self) -> None:
@@ -362,6 +389,8 @@ class HomePage(QWidget):
         if not res.get("ok"):
             QMessageBox.warning(self, "无法开始", res.get("error", "未知错误"))
             return
+        if self.app.playback.is_engaged():
+            self.app.playback.stop_replay()
         self.app.refresh_hotkeys()
         self.app.emit_change("sessions")
 
@@ -505,16 +534,19 @@ class HomePage(QWidget):
         if st.message and st.message != self.msg_label.text():
             self.msg_label.setText(st.message)
 
-        sig = (len(st.events_recent), st.events_recent[-1]["id"] if st.events_recent else None)
+        recent_items = list(st.events_recent) + list(getattr(st, "recent_anchors", []))
+        recent_items.sort(key=lambda x: x.get("epoch") or 0.0)
+        sig = (len(st.events_recent), len(getattr(st, "recent_anchors", [])),
+               recent_items[-1]["id"] if recent_items else None)
         if sig != self._last_event_sig:
             self._last_event_sig = sig
             self.recent_list.clear()
-            for ev in reversed(st.events_recent[-30:]):
+            for ev in reversed(recent_items[-30:]):
                 ts = datetime.fromtimestamp(ev["epoch"]).strftime("%H:%M:%S")
                 hr = ev.get("heart_rate")
                 src = "按键" if ev.get("source") == "hotkey" else "手动"
                 item = QListWidgetItem(f"{ts}  {ev['name']}  {hr if hr is not None else '--'} BPM  [{src}]")
-                item.setForeground(Qt.GlobalColor.white)
+                item.setForeground(QColor("#B388FF") if ev.get("is_anchor") else QColor("#ffffff"))
                 self.recent_list.addItem(item)
         self.spark_info.setText(
             "仅在游戏记录阶段绘制" if phase != "gaming"

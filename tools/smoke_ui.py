@@ -25,6 +25,7 @@ from gamepulse.ui.main_window import MainWindow  # noqa: E402
 from gamepulse.ui.theme import QSS  # noqa: E402
 
 SHOTS = os.path.join(ROOT, "tools", "shots")
+MONO_BASE = time.monotonic() - 5000.0
 os.makedirs(SHOTS, exist_ok=True)
 
 
@@ -55,7 +56,7 @@ def seed_history(db, profile_id, ets, game_name, mode, start_epoch, dur_s, base,
             e = start_epoch + i
             bpm = base + int(2 * math.sin(i / 9.0))
             raw = '{"heart_rate": %d, "connected": true, "status": "connected"}' % bpm
-            rows.append((sid, "baseline", iso_utc(e), iso_local(e), e, i * 1000, bpm, raw, "valid", 0.0))
+            rows.append((sid, "baseline", iso_utc(e), iso_local(e), e, i * 1000, bpm, raw, "valid", MONO_BASE + i))
         db.close_phase(base_pid, start_epoch + base_dur, base_dur * 1000, base_dur * 1000)
         db.update_session(sid, baseline_duration_ms=base_dur * 1000)
     gstart = start_epoch + base_dur
@@ -74,7 +75,7 @@ def seed_history(db, profile_id, ets, game_name, mode, start_epoch, dur_s, base,
             bpm = int(peak - (peak - (base + 25)) * (frac - 0.85) / 0.15)
         bpm = max(45, bpm)
         raw = '{"heart_rate": %d, "connected": true, "status": "connected"}' % bpm
-        rows.append((sid, "gaming", iso_utc(e), iso_local(e), e, i * 1000, bpm, raw, "valid", 0.0))
+        rows.append((sid, "gaming", iso_utc(e), iso_local(e), e, i * 1000, bpm, raw, "valid", MONO_BASE + base_dur + i))
     db.close_phase(game_pid, gstart + dur_s, dur_s * 1000, dur_s * 1000)
     if gap_at:
         db.insert_gap(sid, "gaming", gstart + gap_at[0], gstart + gap_at[1], reason="演示缺口")
@@ -99,7 +100,7 @@ def seed_history(db, profile_id, ets, game_name, mode, start_epoch, dur_s, base,
             e = rstart + i
             bpm = int((peak - 15) - ((peak - 15) - base) * (i / rdur) ** 0.6)
             raw = '{"heart_rate": %d, "connected": true, "status": "connected"}' % bpm
-            rows.append((sid, "recovery", iso_utc(e), iso_local(e), e, i * 1000, bpm, raw, "valid", 0.0))
+            rows.append((sid, "recovery", iso_utc(e), iso_local(e), e, i * 1000, bpm, raw, "valid", MONO_BASE + base_dur + dur_s + i))
         db.close_phase(rec_pid, rstart + rdur, rdur * 1000, rdur * 1000)
         extra["recovery_duration_ms"] = rdur * 1000
     db.insert_samples(rows, commit=True)
@@ -158,6 +159,26 @@ p_home.reload_profiles()
 win.navigate("home")
 app.processEvents()
 shot(win, "01_home_idle.png")
+# 回归：在首页切换游戏配置后，“当前事件”按钮必须同步为该配置的启用事件
+_test_pid = ctl.db.create_profile("冒烟切换配置", "测试", "")
+ctl.db.create_event_type(_test_pid, name="切换测试事件", hotkey="f6", enabled=1, color="#4FC3F7")
+p_home.reload_profiles()
+_i = p_home.profile_combo.findData(_test_pid)
+assert _i >= 0
+p_home.profile_combo.setCurrentIndex(_i)
+app.processEvents()
+_names = [et["name"] for _, et in p_home._event_buttons]
+assert _names == ["切换测试事件"], _names
+p_home.profile_combo.setCurrentIndex(p_home.profile_combo.findData(pid))
+app.processEvents()
+_expected = [e["name"] for e in ctl.db.list_event_types(pid) if e.get("enabled")]
+_names = [et["name"] for _, et in p_home._event_buttons]
+assert _names == _expected, (_names, _expected)
+ctl.db.delete_profile(_test_pid)
+p_home.reload_profiles()
+p_home.reload_events()
+app.processEvents()
+print("profile switch event buttons ok")
 
 # ---- 模拟实时记录 ----
 ctl.cfg.data.baseline_seconds = 2
@@ -175,6 +196,20 @@ for i, b in enumerate(bps):
     if i == 4:
         fire_event(ctl.engine, fake_audio, ets[0], "manual")
         fire_event(ctl.engine, fake_audio, ets[2], "manual")
+        # 首页时间锚点按钮：截获音频调用，验证播放的是锚点音效且不真的出声
+        _orig_play = ctl.audio.play
+        _anchor_sound_calls = []
+
+        def _rec_play(path, volume=0.8, uid="", on_start=None):
+            _anchor_sound_calls.append((path, round(float(volume), 2)))
+            return True, ""
+
+        ctl.audio.play = _rec_play
+        p_home._manual_anchor()
+        ctl.audio.play = _orig_play
+        assert _anchor_sound_calls and _anchor_sound_calls[-1][0] == "anchor.wav", _anchor_sound_calls
+        assert abs(_anchor_sound_calls[-1][1] - 0.8) < 0.01, _anchor_sound_calls
+        print("anchor sound hook ok:", _anchor_sound_calls[-1])
     if i == 7:
         ctl.engine.pause()
         ctl.engine.resume()
@@ -182,6 +217,15 @@ for i, b in enumerate(bps):
     time.sleep(0.12)
 win.navigate("home")
 app.processEvents()
+p_home.refresh()
+app.processEvents()
+assert p_home._anchor_button is not None and "F11" in p_home._anchor_button.text()
+_st = ctl.engine.snapshot()
+assert len(_st.recent_anchors) >= 1, _st.recent_anchors
+assert p_home.recent_list.count() >= 1
+assert any("同步锚点" in p_home.recent_list.item(i).text()
+           for i in range(p_home.recent_list.count()))
+print("home anchor button/recent ok")
 shot(win, "02_home_gaming.png")
 # 悬浮窗冒烟检查（显示/锁定/抓图/隐藏）
 ctl.set_overlay_enabled(True)
@@ -238,6 +282,135 @@ shot(win, "09_compare_recovery.png")
 win.pages["compare"].tabs.setCurrentIndex(3)
 app.processEvents()
 shot(win, "10_compare_trend.png")
+# ---- 录像同步页面：锚点 + 校准 + 回放（含悬浮窗回放模式）----
+ctl.db.create_sync_anchor(sid1, int((MONO_BASE + 90 + 300) * 1e9), now - 86400 * 2 + 390,
+                          phase="gaming", session_elapsed_ms=300000, note="开局团战")
+ctl.db.create_sync_anchor(sid1, int((MONO_BASE + 90 + 620) * 1e9), now - 86400 * 2 + 710,
+                          phase="gaming", session_elapsed_ms=620000)
+ctl.emit_change("sessions")
+win.navigate("sync")
+app.processEvents()
+sp = win.pages["sync"]
+idx = sp.session_combo.findData(sid1)
+assert idx >= 0, "sync session not found"
+sp.session_combo.setCurrentIndex(idx)
+app.processEvents()
+assert sp.anchor_table.rowCount() == 2, sp.anchor_table.rowCount()
+sp.anchor_table.selectRow(0)
+app.processEvents()
+sp._on_calibrate()
+app.processEvents()
+time.sleep(0.15)
+app.processEvents()
+assert ctl.playback.snapshot().state == "calibrated"
+shot(win, "10b_sync_calibrated.png")
+sp.countdown_spin.setValue(0)  # 先测立即开始（倒计时单独测）
+app.processEvents()
+assert ctl.cfg.data.sync_countdown_seconds == 0
+sp._on_start()
+time.sleep(0.35)
+app.processEvents()
+assert ctl.playback.snapshot().state == "playing"
+shot(win, "10c_sync_playing.png")
+ctl.set_overlay_enabled(True)
+app.processEvents()
+time.sleep(0.4)
+app.processEvents()
+ov = ctl.overlay
+assert ov is not None and ov.isVisible(), "overlay not visible in replay"
+assert ov._source == "replay", ov._source
+ov.grab().save(os.path.join(SHOTS, "17_overlay_replay.png"))
+print("overlay replay ok text=", (ov._last_main_text or "").encode("unicode_escape").decode(), "|", (ov._last_extra_text or "").encode("unicode_escape").decode())
+ctl.set_overlay_enabled(False)
+app.processEvents()
+# 微调数字框：直接输入 -5 秒并按绝对偏移生效
+sp.offset_spin.setValue(-5.0)
+app.processEvents()
+assert ctl.playback.snapshot().offset_ms == -5000, ctl.playback.snapshot().offset_ms
+sp.offset_spin.setValue(0.0)
+app.processEvents()
+assert ctl.playback.snapshot().offset_ms == 0, ctl.playback.snapshot().offset_ms
+print("offset numeric input ok")
+sp._on_stop()
+app.processEvents()
+assert not ctl.playback.snapshot().engaged
+# 按键设置：默认值、自定义保存、冲突提示、恢复默认
+assert sp.anchor_hk_edit.text() == "F11", sp.anchor_hk_edit.text()
+assert sp.cal_hk_edit.text() == "CTRL+F11", sp.cal_hk_edit.text()
+assert sp.anchor_sound_combo.currentData() == "anchor.wav"
+assert sp.anchor_sound_cb.isChecked()
+sp.anchor_hk_edit.setText("F12")
+sp._save_key_settings()
+app.processEvents()
+assert ctl.cfg.data.sync_anchor_hotkey == "f12"
+assert "F12" in p_home._anchor_button.text(), p_home._anchor_button.text()
+sp.cal_hk_edit.setText("F12")
+sp._save_key_settings()
+app.processEvents()
+assert ctl.cfg.data.sync_calibrate_hotkey == "ctrl+f11"
+assert sp.key_status.isVisible() and sp.key_status.text()
+sp.cal_hk_edit.setText("CTRL+F11")  # 先解除与锚点快捷键的重复
+sp.anchor_sound_cb.setChecked(False)
+sp.anchor_sound_combo.setCurrentIndex(sp.anchor_sound_combo.findData("mark.wav"))
+sp.anchor_vol_slider.setValue(55)
+sp._save_key_settings()
+app.processEvents()
+assert ctl.cfg.data.sync_anchor_sound_enabled is False
+assert ctl.cfg.data.sync_anchor_sound_path == "mark.wav"
+assert abs(ctl.cfg.data.sync_anchor_volume - 0.55) < 0.01
+sp.anchor_sound_cb.setChecked(True)
+sp.anchor_sound_combo.setCurrentIndex(sp.anchor_sound_combo.findData("anchor.wav"))
+sp.anchor_vol_slider.setValue(80)
+sp._restore_default_hk("anchor")
+sp._restore_default_hk("calibrate")
+sp._save_key_settings()
+app.processEvents()
+assert ctl.cfg.data.sync_anchor_hotkey == "f11"
+assert ctl.cfg.data.sync_calibrate_hotkey == "ctrl+f11"
+assert ctl.cfg.data.sync_anchor_sound_enabled is True
+assert ctl.cfg.data.sync_anchor_sound_path == "anchor.wav"
+assert "F11" in p_home._anchor_button.text()
+print("sync key settings ok")
+# 倒计时：开始播放后悬浮窗显示绿色倒计时，倒计时结束才从同步点推进
+sp.countdown_spin.setValue(2)
+app.processEvents()
+assert ctl.cfg.data.sync_countdown_seconds == 2
+sp._on_calibrate()
+app.processEvents()
+sp._on_start()
+app.processEvents()
+time.sleep(0.15)
+app.processEvents()
+pb_cd = ctl.playback.snapshot()
+assert pb_cd.state == "playing" and pb_cd.countdown_remaining_ms > 0, pb_cd
+cd_pos = pb_cd.position_mono_ns
+assert "倒计时" in sp.state_pill.text(), sp.state_pill.text()
+ctl.set_overlay_enabled(True)
+app.processEvents()
+time.sleep(0.35)
+app.processEvents()
+ov = ctl.overlay
+assert ov is not None and ov.isVisible() and ov._source == "replay"
+assert ov._countdown_left in (1, 2), ov._countdown_left
+ov.grab().save(os.path.join(SHOTS, "18_overlay_countdown.png"))
+print("countdown overlay ok left=", ov._countdown_left,
+      "main=", (ov._last_main_text or "").encode("unicode_escape").decode())
+time.sleep(0.25)
+app.processEvents()
+pb_cd2 = ctl.playback.snapshot()
+assert pb_cd2.position_mono_ns == cd_pos, (pb_cd2.position_mono_ns, cd_pos)
+time.sleep(1.8)
+app.processEvents()
+pb_cd3 = ctl.playback.snapshot()
+assert pb_cd3.countdown_remaining_ms == 0 and pb_cd3.state == "playing", pb_cd3
+assert pb_cd3.position_mono_ns != cd_pos
+ctl.set_overlay_enabled(False)
+app.processEvents()
+sp._on_stop()
+app.processEvents()
+sp.countdown_spin.setValue(5)
+assert ctl.cfg.data.sync_countdown_seconds == 5
+print("countdown playback ok")
 win.navigate("profiles")
 app.processEvents()
 shot(win, "11_profiles.png")

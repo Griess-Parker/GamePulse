@@ -55,11 +55,13 @@ class EngineState:
     recovery_rem_ms: int = 0
     recovery_total_ms: int = 0
     events_recent: list = field(default_factory=list)
+    recent_anchors: list = field(default_factory=list)   # 最近创建的同步锚点（首页事件记录展示）
     live_points: list = field(default_factory=list)   # [(elapsed_s, bpm)] 当前游戏阶段
     valid_count: int = 0
     gap_count: int = 0
     message: str = ""
     last_session_summary: Optional[dict] = None
+    last_anchor: Optional[dict] = None
 
 
 class RecordEngine:
@@ -101,6 +103,7 @@ class RecordEngine:
         self._last_ws_mono = 0.0
         self._sound_starts: dict[str, tuple[float, float]] = {}
         self._events_recent: list[dict] = []
+        self._recent_anchors: list[dict] = []
         self._live_points: list[tuple[float, int]] = []
         self._valid_count = 0
         self._gap_count = 0
@@ -168,6 +171,14 @@ class RecordEngine:
     def post_message(self, text: str) -> None:
         self._q.put(("ui_msg", text))
 
+    def post_anchor_request(self, mono_ns: int, utc: float, source: str = "hotkey") -> None:
+        """快捷键/界面调用：尽快入队，由引擎线程按单调时钟计算会话时间并落库。"""
+        self._q.put(("anchor", int(mono_ns), float(utc), str(source)))
+
+    def has_active_session(self) -> bool:
+        """轻量查询（不拷贝快照）：当前是否在会话记录阶段。"""
+        return self._phase != PHASE_IDLE and bool(self._sid)
+
     # ================= 控制命令（同步） =================
     def _call(self, name: str, **kwargs) -> Any:
         holder: dict[str, Any] = {}
@@ -210,6 +221,9 @@ class RecordEngine:
     def is_gaming(self) -> bool:
         return self._phase == PHASE_GAMING
 
+    def current_phase(self) -> str:
+        return self._phase
+
     # ================= 分发 =================
     def _dispatch(self, item: tuple) -> None:
         kind = item[0]
@@ -223,6 +237,8 @@ class RecordEngine:
             self._on_sound_started(item[1], item[2], item[3])
         elif kind == "ui_msg":
             self._set(message=str(item[1]))
+        elif kind == "anchor":
+            self._on_anchor(item[1], item[2], item[3] if len(item) > 3 else "hotkey")
         elif kind == "cmd":
             self._on_command(item[1], item[2], item[3], item[4])
         elif kind == "_wake":
@@ -311,6 +327,72 @@ class RecordEngine:
             return self._game_duration_ms
         return 0
 
+    # ================= 录像同步锚点 =================
+    @staticmethod
+    def _fmt_anchor_time(ms: Optional[int]) -> str:
+        if ms is None:
+            return "--:--"
+        sign = "-" if ms < 0 else ""
+        total = abs(int(ms)) // 1000
+        h, rem = divmod(total, 3600)
+        m, s = divmod(rem, 60)
+        return f"{sign}{h}:{m:02d}:{s:02d}" if h else f"{sign}{m:02d}:{s:02d}"
+
+    def _anchor_session_elapsed_ms(self, mono: float) -> Optional[int]:
+        """锚点对应的会话时间轴坐标（秒级换算，仅作展示辅助）。
+
+        gaming: 有效游戏时间（暂停不推进）；baseline: 负值（-基线剩余到 0）；
+        paused: 当前累计有效时间；recovery: 游戏结束时长 + 恢复经过时间。
+        """
+        if self._phase == PHASE_GAMING:
+            return int(self._gaming_elapsed_ms(mono))
+        if self._phase == PHASE_BASELINE:
+            el = int(round((mono - self._base_start_mono) * 1000))
+            return el - int(self._base_total_ms)
+        if self._phase == PHASE_PAUSED:
+            return int(self._active_acc_ms)
+        if self._phase == PHASE_RECOVERY:
+            el = int(round((mono - self._rec_start_mono) * 1000))
+            return int(self._game_duration_ms) + el
+        return None
+
+    def _on_anchor(self, mono_ns: int, utc: float, source: str = "hotkey") -> None:
+        """F11：在当前心率会话中保存一个同步锚点（不修改原始心率数据）。"""
+        if self._phase == PHASE_IDLE or not self._sid:
+            log.info("anchor ignored: no active session")
+            self._set(message="未开始心率会话，无法创建同步锚点")
+            return
+        mono = mono_ns / 1e9
+        elapsed = self._anchor_session_elapsed_ms(mono)
+        try:
+            anchor = self.db.create_sync_anchor(
+                self._sid, mono_ns, utc, phase=self._phase, session_elapsed_ms=elapsed)
+        except Exception:  # noqa: BLE001
+            log.exception("create sync anchor failed")
+            self._set(message="创建同步锚点失败，请检查日志")
+            return
+        self.db.add_connection_log("sync_anchor", f"{self._sid}#{anchor['anchor_no']}")
+        recent = {
+            "id": anchor["id"],
+            "name": f"同步锚点 #{anchor['anchor_no']}",
+            "elapsed_ms": elapsed,
+            "epoch": utc,
+            "color": "#B388FF",
+            "heart_rate": self._latest_valid_bpm,
+            "source": source if source in ("hotkey", "manual") else "hotkey",
+            "anchor_no": anchor["anchor_no"],
+            "is_anchor": True,
+        }
+        self._recent_anchors.append(recent)
+        if len(self._recent_anchors) > 30:
+            self._recent_anchors = self._recent_anchors[-30:]
+        self._set(
+            message=f"已创建同步锚点 #{anchor['anchor_no']}（{self._fmt_anchor_time(elapsed)}）"
+                    f" · GP 已记录，Steam 标记请以 Steam 界面为准",
+            last_anchor=anchor, recent_anchors=list(self._recent_anchors))
+        log.info("sync anchor created: session=%s no=%s phase=%s elapsed_ms=%s mono_ns=%s",
+                 self._sid, anchor["anchor_no"], self._phase, elapsed, mono_ns)
+
     # ================= 事件 =================
     def _on_event(self, et: dict, uid: str, mono: float, utc: float,
                   sound_requested: bool, source: str) -> None:
@@ -391,7 +473,7 @@ class RecordEngine:
             self._begin_gaming(mono, utc)
             msg = "游戏记录已开始"
         self._sync_state(mono, utc)
-        self._set(message=msg, events_recent=[], last_session_summary=None)
+        self._set(message=msg, events_recent=[], recent_anchors=[], last_session_summary=None)
         self.db.add_connection_log("session_start", sid)
         return {"ok": True, "session_id": sid, "phase": self._phase}
 
@@ -555,6 +637,16 @@ class RecordEngine:
                            "color": ev["color_snapshot"], "heart_rate": ev["heart_rate"],
                            "source": ev["source"]})
         self._events_recent = recent
+        # 恢复已创建的同步锚点（首页事件记录展示）
+        anchor_recent = []
+        for a in self.db.list_sync_anchors(sid)[-30:]:
+            anchor_recent.append({
+                "id": a["id"], "name": f"同步锚点 #{a['anchor_no']}",
+                "elapsed_ms": a.get("session_elapsed_ms"), "epoch": a.get("wall_clock_epoch") or 0.0,
+                "color": "#B388FF", "heart_rate": None, "source": "hotkey",
+                "anchor_no": a.get("anchor_no"), "is_anchor": True,
+            })
+        self._recent_anchors = anchor_recent
         # 恢复实时曲线
         pts = []
         for s in samples[-1800:]:
@@ -563,7 +655,7 @@ class RecordEngine:
         self._live_points = pts
         self._sync_state(monoch, utc)
         self._set(message="已恢复未完成会话（当前为暂停状态，点击“恢复”继续记录）",
-                  events_recent=recent)
+                  events_recent=recent, recent_anchors=list(anchor_recent))
         return {"ok": True, "session_id": sid, "mode": "resume", "phase": PHASE_PAUSED}
 
     # ================= 阶段与结束 =================
@@ -639,13 +731,16 @@ class RecordEngine:
         self._last_valid_epoch = None
         self._sound_starts = {}
         self._events_recent = []
+        self._recent_anchors = []
         self._live_points = []
         self._valid_count = 0
         self._gap_count = 0
         self._state.events_recent = []
+        self._state.recent_anchors = []
         self._state.live_points = []
         self._state.valid_count = 0
         self._state.gap_count = 0
+        self._state.last_anchor = None
 
     def _reset_gap_tracker(self) -> None:
         self._last_valid_mono = None
@@ -706,6 +801,7 @@ class RecordEngine:
             st.recovery_rem_ms = 0
             st.recovery_total_ms = 0
         st.events_recent = self._events_recent
+        st.recent_anchors = self._recent_anchors
         st.live_points = self._live_points
         st.valid_count = self._valid_count
         st.gap_count = self._gap_count

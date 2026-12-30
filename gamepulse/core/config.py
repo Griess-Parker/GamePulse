@@ -38,6 +38,14 @@ class AppConfig:
     hrm_exe_path: str = ""                # 留空 = 项目上级目录 HeartRateMonitor.exe
     # ---- 管理员权限与快捷键 ----
     run_as_admin: bool = True             # 启动时自动请求管理员权限（全屏/管理员游戏下全局快捷键需要）
+    # ---- 录像同步（Steam 时间轴锚点） ----
+    sync_anchor_hotkey: str = "f11"        # 记录阶段创建同步锚点（旁听不拦截，Steam 仍收到 F11）
+    sync_calibrate_hotkey: str = "ctrl+f11"  # 回放阶段校准快捷键（避免向 Steam 添加新标记）
+    sync_missing_after_ms: int = 3000      # 回放时最近有效采样超过该时长即显示“数据缺失”
+    sync_countdown_seconds: int = 5          # 点击开始播放后悬浮窗绿色倒计时秒数（0 = 立即开始）
+    sync_anchor_sound_enabled: bool = True   # 创建锚点时播放提示音
+    sync_anchor_sound_path: str = "anchor.wav"
+    sync_anchor_volume: float = 0.8
     # ---- 心率悬浮窗 ----
     overlay_enabled: bool = False
     overlay_locked: bool = False          # 锁定后鼠标点击穿透、不可拖动

@@ -21,7 +21,7 @@ from .. import paths
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT);
@@ -156,6 +156,24 @@ CREATE TABLE IF NOT EXISTS connection_log (
     event TEXT NOT NULL,
     detail TEXT NOT NULL DEFAULT ''
 );
+
+-- 录像同步锚点（与 Steam 时间轴标记对应；不改动 heart_rate_samples）
+CREATE TABLE IF NOT EXISTS sync_anchors (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    anchor_no INTEGER NOT NULL,
+    phase TEXT NOT NULL DEFAULT '',
+    session_elapsed_ms INTEGER,
+    monotonic_ns INTEGER NOT NULL,
+    wall_clock_epoch REAL NOT NULL,
+    wall_clock_timestamp TEXT NOT NULL DEFAULT '',
+    used_for_sync INTEGER NOT NULL DEFAULT 0,
+    use_count INTEGER NOT NULL DEFAULT 0,
+    last_used_at TEXT,
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_anchors_session ON sync_anchors(session_id, anchor_no);
 """
 
 DEFAULT_PROFILE_NAME = "全局默认配置"
@@ -594,6 +612,62 @@ class Database:
         with self.reading() as c:
             return [dict(r) for r in c.execute(
                 "SELECT * FROM events WHERE session_id=? ORDER BY elapsed_ms, timestamp_epoch", (sid,)).fetchall()]
+
+    # ---------- 录像同步锚点 ----------
+    ANCHOR_COLS = ("id", "session_id", "anchor_no", "phase", "session_elapsed_ms",
+                   "monotonic_ns", "wall_clock_epoch", "wall_clock_timestamp",
+                   "used_for_sync", "use_count", "last_used_at", "note", "created_at")
+
+    def create_sync_anchor(self, session_id: str, monotonic_ns: int, wall_clock_epoch: float,
+                           phase: str = "", session_elapsed_ms: Optional[int] = None,
+                           note: str = "") -> dict:
+        """在单个事务内分配会话内递增编号并插入锚点，返回锚点行。"""
+        import uuid
+        aid = str(uuid.uuid4())
+        now_epoch = time.time()
+        now_iso_s = iso_utc(now_epoch)
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COALESCE(MAX(anchor_no), 0) FROM sync_anchors WHERE session_id=?",
+                (session_id,)).fetchone()
+            no = int(row[0]) + 1
+            self._conn.execute(
+                "INSERT INTO sync_anchors(id,session_id,anchor_no,phase,session_elapsed_ms,"
+                "monotonic_ns,wall_clock_epoch,wall_clock_timestamp,used_for_sync,use_count,"
+                "last_used_at,note,created_at) VALUES(?,?,?,?,?,?,?,?,0,0,NULL,?,?)",
+                (aid, session_id, no, phase, session_elapsed_ms, int(monotonic_ns),
+                 float(wall_clock_epoch), now_iso_s, note, now_iso_s))
+            self._conn.commit()
+        return {"id": aid, "session_id": session_id, "anchor_no": no, "phase": phase,
+                "session_elapsed_ms": session_elapsed_ms, "monotonic_ns": int(monotonic_ns),
+                "wall_clock_epoch": float(wall_clock_epoch),
+                "wall_clock_timestamp": now_iso_s, "used_for_sync": 0, "use_count": 0,
+                "last_used_at": None, "note": note, "created_at": now_iso_s}
+
+    def list_sync_anchors(self, session_id: str) -> list[dict]:
+        with self.reading() as c:
+            return [dict(r) for r in c.execute(
+                "SELECT * FROM sync_anchors WHERE session_id=? ORDER BY anchor_no, created_at",
+                (session_id,)).fetchall()]
+
+    def get_sync_anchor(self, anchor_id: str) -> Optional[dict]:
+        with self.reading() as c:
+            return self._row(c.execute("SELECT * FROM sync_anchors WHERE id=?", (anchor_id,)).fetchone())
+
+    def update_sync_anchor_note(self, anchor_id: str, note: str) -> None:
+        self.execute("UPDATE sync_anchors SET note=? WHERE id=?", (str(note or ""), anchor_id))
+
+    def delete_sync_anchor(self, anchor_id: str) -> None:
+        self.execute("DELETE FROM sync_anchors WHERE id=?", (anchor_id,))
+
+    def mark_sync_anchor_used(self, anchor_id: str) -> None:
+        self.execute(
+            "UPDATE sync_anchors SET used_for_sync=1, use_count=use_count+1, last_used_at=? WHERE id=?",
+            (now_iso(), anchor_id))
+
+    def count_zero_anchor_sessions(self) -> int:  # pragma: no cover - helper for diagnostics
+        with self.reading() as c:
+            return int(c.execute("SELECT COUNT(DISTINCT session_id) FROM sync_anchors").fetchone()[0])
 
     # ---------- 连接日志 ----------
     def add_connection_log(self, event: str, detail: str = "") -> None:

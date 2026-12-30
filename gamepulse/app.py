@@ -13,6 +13,7 @@ from .core.config import ConfigStore
 from .core.database import Database
 from .core.engine import RecordEngine, fire_event
 from .core.hotkeys import HotkeyManager
+from .core.playback import PlaybackController
 from .core.source_manager import SourceManager, SOURCE_BLE, SOURCE_WS, SOURCE_AUTO
 
 log = logging.getLogger(__name__)
@@ -61,7 +62,8 @@ class AppController:
         self.engine = RecordEngine(self.db, self.cfg, self.audio)
         self.engine.start()
         self.source = SourceManager(self.cfg, self.engine, self.db)
-        self.hotkeys = HotkeyManager(self._on_hotkey)
+        self.playback = PlaybackController(self.db, self.cfg)
+        self.hotkeys = HotkeyManager(self._on_hotkey, self._on_special_hotkey)
         self._subscribers: dict[str, list] = {}
         self.main_window = None
         self.overlay = None
@@ -112,10 +114,47 @@ class AppController:
             ets = self.db.list_event_types(pid)
         except Exception:  # noqa: BLE001
             ets = []
-        return self.hotkeys.register_all(ets)
+        specials = {
+            "anchor": self.cfg.data.sync_anchor_hotkey or "f11",
+            "calibrate": self.cfg.data.sync_calibrate_hotkey or "ctrl+f11",
+        }
+        return self.hotkeys.register_all(ets, specials)
 
     def _on_hotkey(self, et: dict) -> None:
         fire_event(self.engine, self.audio, et, "hotkey")
+
+    def _on_special_hotkey(self, name: str, mono_ns: int, utc: float) -> None:
+        """键盘钩子线程回调：保持极简，不做界面操作。"""
+        if name == "anchor":
+            self.request_anchor(mono_ns, utc, source="hotkey")
+        elif name == "calibrate":
+            if self.playback.calibrate():
+                log.info("playback calibrated by hotkey")
+        else:
+            log.warning("unknown special hotkey: %s", name)
+
+    def request_anchor(self, mono_ns: int | None = None, utc: float | None = None,
+                       source: str = "hotkey") -> bool:
+        """创建同步锚点的统一入口（全局快捷键 / 首页按钮）。"""
+        if mono_ns is None:
+            mono_ns = time.monotonic_ns()
+        if utc is None:
+            utc = time.time()
+        if self.playback.is_engaged():
+            self.engine.post_message("当前处于回放模式，未创建同步锚点；请先停止回放（记录阶段按快捷键创建锚点）")
+            log.info("anchor ignored while playback engaged")
+            return False
+        if self.engine.has_active_session():
+            c = self.cfg.data
+            path = (c.sync_anchor_sound_path or "").strip()
+            if c.sync_anchor_sound_enabled and path:
+                try:
+                    self.audio.play(path, float(c.sync_anchor_volume or 0.8))
+                except Exception:  # noqa: BLE001
+                    log.exception("anchor sound play failed")
+        # 空闲会话由引擎给出“未开始心率会话”提示
+        self.engine.post_anchor_request(mono_ns, utc, source=source)
+        return True
 
     def fire_manual(self, et: dict) -> None:
         fire_event(self.engine, self.audio, et, "manual")
